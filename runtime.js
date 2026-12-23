@@ -4,11 +4,11 @@
   if(root)root.ClinovyraRuntime=api;
 })(typeof window!=='undefined'?window:globalThis,function(root){
   'use strict';
-  const PUBLIC_ORIGIN='https://rx-offline-medical-prescription.vercel.app';
+  const PUBLIC_ORIGIN='https://medivorix-personal.voidrunner-812.workers.dev';
   const LOCAL_PROTOCOLS=new Set(['capacitor:','app:']);
   function nativeOrigin(location=root.location){
     if(!location)return false;
-    return LOCAL_PROTOCOLS.has(location.protocol)||location.origin==='https://localhost'&&Boolean(root.Capacitor?.isNativePlatform?.());
+    return LOCAL_PROTOCOLS.has(location.protocol)||location.origin==='https://localhost';
   }
   function publicVerifierUrl(token,location=root.location){
     const base=nativeOrigin(location)?PUBLIC_ORIGIN:(location?.origin||PUBLIC_ORIGIN);

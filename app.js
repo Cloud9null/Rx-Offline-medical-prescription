@@ -683,16 +683,48 @@ async function verifyRecipe(rec){try{const canonical=JSON.stringify(canonicalPay
 function unb64url(s){let x=s.replace(/-/g,'+').replace(/_/g,'/');while(x.length%4)x+='=';return unb64(x)}
 async function verifyRecipeFixed(rec){try{const canonical=JSON.stringify(canonicalPayload(rec)),hash=b64url(await sha256Bytes(canonical));if(hash!==rec.seal?.hash)return false;const pub=await crypto.subtle.importKey('jwk',rec.seal.publicJwk,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);return await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},pub,unb64url(rec.seal.signature),enc.encode(canonical));}catch{return false}}
 function verificationPacket(rec){const c=canonicalPayload(rec);return {v:4,i:c.id,t:c.issuedAt,d:[c.doctor.name,c.doctor.role,c.doctor.license,c.doctor.university,c.doctor.address,c.doctor.phone,c.doctor.email],p:[c.patient.id,c.patient.name,c.patient.dob,c.patient.age,c.patient.sex,c.patient.allergies,c.patient.weight],m:c.medications.map(x=>[x.name,x.brand,x.strength,x.dose,x.route,x.frequency,x.duration,x.instructions]),g:c.general,h:c.signatureImageSha256,e:c.design,s:rec.seal.signature,k:[rec.seal.publicJwk.x,rec.seal.publicJwk.y]}}
-async function makeVerificationToken(rec){const raw=enc.encode(JSON.stringify(verificationPacket(rec)));if('CompressionStream' in window){try{const stream=new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip')),compressed=new Uint8Array(await new Response(stream).arrayBuffer());if(compressed.length<raw.length)return 'z.'+b64url(compressed)}catch{}}return 'j.'+b64url(raw)}
+// A second signature binds only the digest; no clinical payload travels in a QR.
+async function makeVerificationToken(rec){
+  const signing=state.vault.signing;
+  if(!state.localOnly||rec.seal.keyFingerprint!==signing.keyFingerprint||!await verifyRecipeFixed(rec))return null;
+  const key=await crypto.subtle.importKey('jwk',signing.privateJwk,{name:'ECDSA',namedCurve:'P-256'},false,['sign']);
+  const sig=await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},key,enc.encode('medivorix-local:'+rec.seal.hash));
+  return ['l',rec.seal.hash,signing.publicJwk.x,signing.publicJwk.y,b64url(sig)].join('.');
+}
 function makePublicToken(){return b64url(randomBytes(24))}
-async function ensureVerificationToken(rec){if(!rec?.seal)return;let changed=false;if(!rec.seal.verificationToken){rec.seal.verificationToken=await makeVerificationToken(rec);changed=true}if(!rec.seal.publicToken){rec.seal.publicToken=makePublicToken();changed=true}if(changed)await saveVault()}
+async function ensureVerificationToken(rec){if(!rec?.seal)return;let changed=false;if(state.localOnly&&!rec.seal.verificationToken?.startsWith('l.')){rec.seal.verificationToken=await makeVerificationToken(rec);changed=true}if(!rec.seal.publicToken){rec.seal.publicToken=makePublicToken();changed=true}if(changed)await saveVault()}
 async function ensureAllPublicTokens(){let changed=false;for(const rec of state.vault?.recipes||[]){if(rec?.seal&&!rec.seal.publicToken){rec.seal.publicToken=makePublicToken();changed=true}}if(changed)await saveVault()}
-function verificationUrl(rec){const token=window.RxCloud?.configured?.()&&rec.seal?.publicToken&&rec.seal?.cloudRegistered?'t='+rec.seal.publicToken:(rec.seal?.verificationToken||'j.'+b64url(enc.encode(JSON.stringify(verificationPacket(rec)))));return window.ClinovyraRuntime.publicVerifierUrl(token)}
+function verificationUrl(rec){
+  const token=state.localOnly?rec.seal.verificationToken:'t='+rec.seal.publicToken;
+  if(!/^(?:t=[A-Za-z0-9_-]{32}|l(?:[.][A-Za-z0-9_-]{43}){3}[.][A-Za-z0-9_-]{86})$/.test(token))throw Error('Sello no disponible');
+  return window.ClinovyraRuntime.publicVerifierUrl(token);
+}
+const signatureDisplay=new WeakMap();
+async function prepareSignature(rec){
+  if(signatureDisplay.has(rec)||!rec.signatureImage?.startsWith('data:image/png;base64,'))return;
+  const image=new Image();image.src=rec.signatureImage;
+  try{
+    await image.decode();
+    const canvas=document.createElement('canvas'),w=canvas.width=image.naturalWidth,h=canvas.height=image.naturalHeight;
+    const ctx=canvas.getContext('2d');ctx.drawImage(image,0,0);
+    const pixels=ctx.getImageData(0,0,w,h).data;
+    let left=w,right=-1,top=h,bottom=-1;
+    for(let i=0;i<pixels.length;i+=4){
+      if(pixels[i+3]<12||Math.min(pixels[i],pixels[i+1],pixels[i+2])>245)continue;
+      const x=(i/4)%w,y=Math.floor(i/4/w);
+      left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
+    }
+    if(right-left<5||bottom-top<2)return;
+    canvas.width=right-left+17;canvas.height=bottom-top+17;
+    ctx.drawImage(image,8-left,8-top);
+    signatureDisplay.set(rec,canvas.toDataURL('image/png'));
+  }catch{/* Keep the original image when decoding is unavailable. */}
+}
 function sealPayload(rec){return verificationUrl(rec)}
 function renderRxSheet(rec){
   const medHtml=rec.medications.map((m,i)=>`<div class="rx-med"><strong>${i+1}. ${esc(m.name)}${m.brand?' ('+esc(m.brand)+')':''} · ${esc(m.strength)}</strong><p>${esc(m.dose)} · Vía ${esc(m.route)} · ${esc(m.frequency)} · ${esc(m.duration)}</p>${m.instructions?`<p>${esc(m.instructions)}</p>`:''}</div>`).join('');
   let integrityQr='';
-  try{integrityQr=RxQR.svg(verificationUrl(rec))}catch{integrityQr='<div style="font-size:6pt">Datos de verificación demasiado largos</div>'}
+  try{integrityQr=RxQR.svg(verificationUrl(rec))}catch{integrityQr='<div style="font-size:6pt">Sello no disponible</div>'}
   const licenseQr=RxQR.svg('https://cedulaprofesional.sep.gob.mx/cedula/presidencia/indexAvanzada.action');
   const date=new Date(rec.issuedAt),dateTxt=new Intl.DateTimeFormat('es-MX',{day:'2-digit',month:'long',year:'numeric'}).format(date);
   const contact=[rec.doctor.phone,rec.doctor.email].filter(Boolean).join(' · ');
@@ -705,7 +737,7 @@ function renderRxSheet(rec){
     : logoStyle==='minimal'
       ? '<div class="rx-logo-inner minimal"><div class="rx-logo-mark thin">Rx</div><div class="rx-logo-type"><span>Dr</span><small>PRESCRIPTION</small></div></div>'
       : '<div class="rx-logo-inner monogram"><div class="rx-logo-mark"><span class="rx-logo-cross">✚</span></div><div class="rx-logo-type"><span>Rx</span><small>MEDICAL</small></div></div>';
-  return `<article class="rx-sheet rx-layout-${['side','clean','folio','column','minimal'].includes(rec.design?.layout)?rec.design.layout:'classic'}" style="--rxp:${esc(rec.design?.primary||'#173c5e')};--rxs:${esc(rec.design?.secondary||'#b99352')}"><header class="rx-header"><div class="rx-doc-brand"><div class="rx-logo ${logoStyle}">${logoInner}<span class="rx-logo-accent"></span></div><div class="rx-doc-copy"><div class="rx-ribbon">PRESCRIPCIÓN MÉDICA</div><h3>${esc(rec.doctor.name)}</h3><p>${esc(rec.doctor.role)}</p><p>Cédula profesional: ${esc(rec.doctor.license)}${rec.doctor.university?' · '+esc(rec.doctor.university):''}</p>${rec.doctor.address?`<p>${esc(rec.doctor.address)}</p>`:''}${contact?`<p>${esc(contact)}</p>`:''}</div></div><div class="rx-meta"><p><strong>RECETA MÉDICA</strong></p><p>${esc(dateTxt)}</p><p>${esc(rec.id)}</p>${rec.status==='void'?'<p style="color:#a43131;font-weight:700">ANULADA</p>':''}</div></header><section class="rx-patient rx-patient-emphasis"><div class="patient-chip patient-name"><small>PACIENTE</small><strong>${esc(rec.patient.name)}</strong></div><div class="patient-chip"><small>F. NACIMIENTO</small><strong>${dob}</strong></div><div class="patient-chip"><small>EDAD</small><strong>${ageLabel}${ageLabel==='-'?'':' años'}</strong></div><div class="patient-chip"><small>SEXO</small><strong>${sex}</strong></div>${rec.patient.weight?`<div class="patient-chip"><small>PESO</small><strong>${esc(rec.patient.weight)} kg</strong></div>`:''}<div class="patient-chip wide"><small>ALERGIAS</small><strong>${esc(rec.patient.allergies||'No registradas')}</strong></div></section><section class="rx-body"><div class="rx-prescription"><div class="rx-symbol">℞</div>${medHtml}${rec.general?`<div class="rx-general"><strong>Indicaciones adicionales:</strong> ${esc(rec.general)}</div>`:''}</div><aside class="rx-side"><div class="rx-qr-block">${licenseQr}<span>Verificar cédula</span></div><div class="rx-qr-block">${integrityQr}<span>Verificar autenticidad de receta</span></div><div class="rx-signature"><img src="${rec.signatureImage}" alt="Firma"><div class="rx-signature-line"></div><strong>${esc(rec.doctor.name)}</strong><br>Céd. Prof. ${esc(rec.doctor.license)}</div></aside></section><footer class="rx-footer"><div class="hash">SHA-256: ${esc(rec.seal.hash)}</div><div class="key">Clave: ${esc(rec.seal.keyFingerprint)}<br>${esc(rec.seal.algorithm)}</div></footer></article>`
+  return `<article class="rx-sheet rx-layout-${['side','clean','folio','column','minimal'].includes(rec.design?.layout)?rec.design.layout:'classic'}" style="--rxp:${esc(rec.design?.primary||'#173c5e')};--rxs:${esc(rec.design?.secondary||'#b99352')}"><header class="rx-header"><div class="rx-doc-brand"><div class="rx-logo ${logoStyle}">${logoInner}<span class="rx-logo-accent"></span></div><div class="rx-doc-copy"><div class="rx-ribbon">PRESCRIPCIÓN MÉDICA</div><h3>${esc(rec.doctor.name)}</h3><p>${esc(rec.doctor.role)}</p><p>Cédula profesional: ${esc(rec.doctor.license)}${rec.doctor.university?' · '+esc(rec.doctor.university):''}</p>${rec.doctor.address?`<p>${esc(rec.doctor.address)}</p>`:''}${contact?`<p>${esc(contact)}</p>`:''}</div></div><div class="rx-meta"><p><strong>RECETA MÉDICA</strong></p><p>${esc(dateTxt)}</p><p>${esc(rec.id)}</p>${rec.status==='void'?'<p style="color:#a43131;font-weight:700">ANULADA</p>':''}</div></header><section class="rx-patient rx-patient-emphasis"><div class="patient-chip patient-name"><small>PACIENTE</small><strong>${esc(rec.patient.name)}</strong></div><div class="patient-chip"><small>F. NACIMIENTO</small><strong>${dob}</strong></div><div class="patient-chip"><small>EDAD</small><strong>${ageLabel}${ageLabel==='-'?'':' años'}</strong></div><div class="patient-chip"><small>SEXO</small><strong>${sex}</strong></div>${rec.patient.weight?`<div class="patient-chip"><small>PESO</small><strong>${esc(rec.patient.weight)} kg</strong></div>`:''}<div class="patient-chip wide"><small>ALERGIAS</small><strong>${esc(rec.patient.allergies||'No registradas')}</strong></div></section><section class="rx-body"><div class="rx-prescription"><div class="rx-symbol">℞</div>${medHtml}${rec.general?`<div class="rx-general"><strong>Indicaciones adicionales:</strong> ${esc(rec.general)}</div>`:''}</div><aside class="rx-side"><div class="rx-qr-block">${licenseQr}<span>Verificar cédula</span></div><div class="rx-qr-block">${integrityQr}<span>Verificar autenticidad de receta</span></div><div class="rx-signature"><img src="${esc(signatureDisplay.get(rec)||rec.signatureImage)}" alt="Firma"><div class="rx-signature-line"></div><strong>${esc(rec.doctor.name)}</strong><br>Céd. Prof. ${esc(rec.doctor.license)}</div></aside></section><footer class="rx-footer"><div class="hash">SHA-256: ${esc(rec.seal.hash)}</div><div class="key">Clave: ${esc(rec.seal.keyFingerprint)}<br>${esc(rec.seal.algorithm)}</div></footer></article>`
 }
 function renderHistory(filter=''){
   const term=String(filter||'').trim().toLowerCase();
@@ -733,7 +765,7 @@ function renderHistory(filter=''){
 }
 async function openRecipe(id){
   const rec=state.vault.recipes.find(r=>r.id===id);if(!rec)return;
-  await ensureVerificationToken(rec);
+  await ensureVerificationToken(rec);await prepareSignature(rec);
   const ok=await verifyRecipeFixed(rec),d=$('#recipeDetail');d.classList.remove('hidden');
   d.innerHTML=`<div class="recipe-detail-card"><div class="recipe-detail-head"><div><span class="eyebrow">${esc(rec.id)}</span><h3 style="margin:5px 0">${esc(rec.patient.name)}</h3><div class="${ok?'seal-ok':'seal-void'}">${ok?'✓ Integridad local verificada':'⚠ El sello local no coincide'}</div></div><button class="icon-btn" type="button" id="closeRecipeDetail" aria-label="Cerrar receta">×</button></div><div class="recipe-ready-actions"><strong>Receta emitida y guardada</strong><p>Ábrela para imprimir o guardar en Archivos. En iPhone, usa la vista previa de impresión y el botón Compartir para enviar el PDF al paciente.</p><button id="printRecipeBtnTop" class="btn primary" type="button">Imprimir / Guardar PDF</button><p id="recipePrintStatus" class="micro" role="status" aria-live="polite">La impresión todavía no se ha solicitado.</p></div><div class="rx-preview-shell">${renderRxSheet(rec)}</div><div class="row-actions wrap"><button id="printRecipeBtn" class="btn primary" type="button">Imprimir / Guardar PDF</button><button id="openRecipePatientBtn" class="btn secondary" type="button">Abrir expediente del paciente</button><button id="duplicateRecipeBtn" class="btn secondary" type="button">Duplicar como nueva</button>${rec.status!=='void'?'<button id="voidRecipeBtn" class="btn danger" type="button">Anular receta</button>':''}</div><p class="micro">El QR de autenticidad abre un verificador público y muestra exactamente el contenido firmado al emitir. Si el PDF es alterado, la firma ya no coincidirá con ese contenido.</p></div>`;
   const relation=state.vault.emr?.prescriptionLinks?.find(l=>l.rxId===rec.id);

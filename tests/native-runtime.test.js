@@ -12,8 +12,8 @@ function capture(){return {headers:{},setHeader(k,v){this.headers[k]=v},end(valu
 
 test('native prescriptions always point QR verification to the public HTTPS origin',()=>{
   for(const origin of [{protocol:'capacitor:',origin:'capacitor://localhost'},{protocol:'app:',origin:'app://clinovyra.local'}]){
-    assert.equal(runtime.publicVerifierUrl('t=synthetic',origin),'https://rx-offline-medical-prescription.vercel.app/verify.html#t=synthetic');
-    assert.equal(runtime.clinicalApiUrl(origin),'https://rx-offline-medical-prescription.vercel.app/api/clinical-note');
+    assert.equal(runtime.publicVerifierUrl('t=synthetic',origin),'https://medivorix-personal.voidrunner-812.workers.dev/verify.html#t=synthetic');
+    assert.equal(runtime.clinicalApiUrl(origin),'https://medivorix-personal.voidrunner-812.workers.dev/api/clinical-note');
   }
   assert.equal(runtime.publicVerifierUrl('j.synthetic',{protocol:'https:',origin:'https://preview.example'}),'https://preview.example/verify.html#j.synthetic');
 });
