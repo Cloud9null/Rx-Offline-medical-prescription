@@ -143,3 +143,12 @@ html[data-theme-mode="dark"] .patient-summary-grid div{background:var(--panel)}h
 @media(max-width:1050px){.patient-list-card{flex-wrap:wrap}.patient-list-card .list-actions{width:100%;max-width:none;justify-content:flex-start;margin-left:60px}}
 @media(max-width:760px){.patient-list-card{gap:10px}.patient-list-card .list-main{flex-basis:calc(100% - 62px)}.patient-list-card .list-actions{margin-left:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.patient-list-card .list-actions button{white-space:normal;text-align:center;line-height:1.2}.patient-name-link{font-size:1.04rem}}
 @media(prefers-reduced-motion:reduce){.patient-list-card{transition:none}}
+
+#resetPanel[hidden],#resetForm[hidden],#privacyCover[hidden],#iosHelp[hidden],#recoveryLogin[hidden],#newVault[hidden]{display:none!important}
+#resetPanel,#iosHelp{border:1px solid var(--line);padding:14px;border-radius:16px;margin-top:12px;background:var(--panel2);font-size:.87rem;line-height:1.45;overflow-wrap:anywhere}
+#resetPanel h3{margin:0}#resetPanel p,#iosHelp p{margin:8px 0}
+#iosHelp summary{cursor:pointer;font-weight:700}#resetMessage:not(:empty){margin:12px 0}
+#forgotAccess,#showRecoverySetupBtn{min-height:46px;margin-top:10px}
+.auth-view input{font-size:max(16px,1rem)}
+#privacyCover{position:fixed;inset:0;z-index:2147483647;background:#0b2337;color:white;display:grid;place-items:center}
+@media screen{html.private-view body>*:not(#privacyCover){visibility:hidden!important}html.private-view dialog::backdrop{background:#0b2337}}

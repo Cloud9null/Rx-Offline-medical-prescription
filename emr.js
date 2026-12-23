@@ -51,7 +51,11 @@
     vault=nextVault;app=nextApp;C.ensureState(vault);bindStatic();renderDashboard();
   }
 
-  function onLock(){vault=null;app=null;pendingPrescriptionLink=null;clearTimeout(autosaveTimer);$('#screen-emr')?.classList.remove('record-open');$('#patientRecord')?.classList.add('hidden')}
+  function onLock(){
+    if(vault&&$('#autosaveState')?.textContent==='Cambios pendientes'&&$('#encounterForm')?.dataset.draftId){
+      saveDraft($('#encounterForm').dataset.draftId,true).catch(()=>{});
+    }
+    vault=null;app=null;pendingPrescriptionLink=null;clearTimeout(autosaveTimer);$('#screen-emr')?.classList.remove('record-open');$('#patientRecord')?.classList.add('hidden')}
 
   function bindStatic(){
     if(document.body.dataset.emrBound)return;
@@ -165,6 +169,7 @@
     $('#editClinicalProfile').addEventListener('click',()=>openClinicalProfile(p.id));
     $('#addDiagnosis').addEventListener('click',()=>{addDiagnosisRow();updateReadiness()});
     $('#addOrder').addEventListener('click',()=>addOrderRow());
+    $('#encounterForm').dataset.draftId=e.id;
     $('#encounterForm').addEventListener('input',()=>{updateVitalUI();updateReadiness();$('#autosaveState').textContent='Cambios pendientes';clearTimeout(autosaveTimer);autosaveTimer=setTimeout(()=>saveDraft(e.id,true),700)});
     $('#saveDraftBtn').addEventListener('click',()=>saveDraft(e.id,false));
     $('#finalizeNoteBtn').addEventListener('click',()=>finalizeNote(e.id));
@@ -239,7 +244,7 @@
     const e=encounter(encounterId),n=noteByEncounter(encounterId);if(!e||!n||n.status!=='draft'||!$('#encounterForm'))return;
     document.querySelectorAll('[data-note-field]').forEach(x=>n.sections[x.dataset.noteField]=C.cleanText(x.value));
     const diagnoses=readDiagnoses(e,n),obs=readObservation(e,n),orders=readOrders(e,n);emr().diagnoses=emr().diagnoses.filter(d=>d.noteId!==n.id).concat(diagnoses);emr().observations=emr().observations.filter(o=>o.id!==obs.id).concat(obs);emr().orders=emr().orders.filter(o=>o.noteId!==n.id).concat(orders);
-    n.updatedAt=e.updatedAt=new Date().toISOString();await app.save();app.queueSync();if($('#autosaveState'))$('#autosaveState').textContent=`Guardado ${new Date().toLocaleTimeString('es-MX',{hour:'2-digit',minute:'2-digit'})}`;if(!quiet)app.toast('Borrador guardado');renderDashboard();
+    n.updatedAt=e.updatedAt=new Date().toISOString();await app.save();if(!app)return;app.queueSync();if($('#autosaveState'))$('#autosaveState').textContent=`Guardado ${new Date().toLocaleTimeString('es-MX',{hour:'2-digit',minute:'2-digit'})}`;if(!quiet)app.toast('Borrador guardado');renderDashboard();
   }
 
   async function finalizeNote(encounterId){

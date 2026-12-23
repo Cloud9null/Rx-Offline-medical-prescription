@@ -16,19 +16,35 @@
   <title>Medivorix · EMR</title>
 </head>
 <body>
+  <div id="privacyCover" hidden>Medivorix · Vista privada</div>
   <div id="app" class="app-shell" aria-live="polite">
     <section id="accessView" class="auth-view hidden">
       <div class="auth-card access-card premium-card">
         <div class="brand-lockup"><img class="brand-symbol" src="icons/medivorix.png" alt="" width="56" height="56"><div><h1>Medivorix</h1><p>EMR · Prescripción privada</p></div></div>
         <div class="access-kicker"><span>●</span> ACCESO RESTRINGIDO</div>
-        <h2>Identifica tu cuenta</h2>
-        <p class="muted">El enlace público no concede acceso. Solo una cuenta incluida en la lista privada de Supabase puede autorizar este dispositivo.</p>
+        <h2>Acceso a Medivorix</h2>
+        <p class="muted">Usa tu cuenta privada para conectar este dispositivo. Después podrás desbloquearlo con tu PIN o biometría.</p>
         <form id="accessForm" class="stack">
           <label>Correo autorizado<input id="accessEmail" type="email" autocomplete="username" required></label>
-          <label>Contraseña de Supabase <small class="label-hint">La misma que usas para sincronización; no es el PIN de la bóveda.</small><input id="accessPassword" type="password" autocomplete="current-password" required></label>
+          <label>Contraseña de la cuenta <small class="label-hint">La misma que usas para sincronización; no es el PIN de la bóveda.</small><input id="accessPassword" type="password" autocomplete="current-password" required></label>
           <button class="btn primary" type="submit">Autorizar este dispositivo</button>
         </form>
         <div id="accessStatus" class="inline-status" role="status"></div>
+        <button class="btn ghost full" id="forgotAccess" aria-expanded="false" aria-controls="resetPanel" type="button">Olvidé mi contraseña</button>
+        <section id="resetPanel" hidden>
+          <h3>Recupera el acceso</h3>
+          <p>Escribe tu correo arriba. Este cambio sirve para todos tus dispositivos y no cambia el PIN ni la llave de la bóveda.</p>
+          <button type="button" id="resetSend" class="btn secondary full">Enviar enlace a mi correo</button>
+          <div id="resetMessage" role="status"></div>
+          <form id="resetForm" class="stack" hidden autocomplete="off">
+            <p>En tu correo, copia el enlace del botón de recuperación <strong>sin abrirlo</strong>. Pégalo solo aquí. No lo compartas.</p>
+            <label>Enlace de recuperación<input id="resetLink" type="password" autocomplete="off" spellcheck="false" required></label>
+            <label>Contraseña nueva · 12 caracteres o más<input id="resetNext" type="password" autocomplete="new-password" required minlength="12"></label>
+            <label>Confirmar contraseña<input id="resetAgain" type="password" autocomplete="new-password" required minlength="12"></label>
+            <button class="btn primary" id="resetSave" type="submit">Guardar contraseña nueva</button>
+          </form>
+        </section>
+        <details id="iosHelp" hidden><summary>Usar en iPhone sin IPA</summary><p>En Safari, toca Compartir → Añadir a pantalla de inicio. Abre Medivorix desde su icono antes de configurar la bóveda. Usa siempre la misma dirección.</p></details>
         <div class="access-layers"><div><span>01</span><strong>Cuenta autorizada</strong><small>Supabase Auth + allowlist privada</small></div><div><span>02</span><strong>Bóveda del dispositivo</strong><small>PIN o Face ID / Touch ID</small></div></div>
         <p class="micro">No existe registro público ni botón para crear usuarios. En un dispositivo ya autorizado, la bóveda continúa disponible offline.</p>
       </div>
@@ -39,24 +55,24 @@
         <div class="brand-lockup"><img class="brand-symbol" src="icons/medivorix.png" alt="" width="56" height="56"><div><h1>Medivorix</h1><p>Prescripción privada · local-first</p></div></div>
         <h2>Configura tu bóveda local</h2>
         <p class="muted">Los pacientes y recetas se cifran en este dispositivo. Crea un PIN de al menos 8 dígitos o una contraseña más larga.</p>
-        <form id="setupForm" class="stack">
+        <div id="newVault"><form id="setupForm" class="stack">
           <label>PIN o contraseña<input id="setupPin" type="password" autocomplete="new-password" required minlength="8" inputmode="numeric"></label>
           <label>Confirmar<input id="setupPin2" type="password" autocomplete="new-password" required minlength="8" inputmode="numeric"></label>
           <button class="btn primary" type="submit">Crear bóveda cifrada</button>
         </form>
-        <div class="auth-separator"><span>o</span></div>
-        <button id="showRecoverySetupBtn" class="btn ghost full" type="button">Recuperar bóveda de otro dispositivo</button>
+        </div>
+        <div id="existingVault"><button id="showRecoverySetupBtn" class="btn ghost full" type="button">Recuperar bóveda de otro dispositivo</button>
         <form id="recoverySetup" class="stack recovery-setup hidden">
           <div class="soft-callout"><strong>Recuperación E2EE</strong><p>Supabase conserva únicamente la llave cifrada. Necesitas tu cuenta y el código guardado fuera de línea.</p></div>
-          <label>Correo de Supabase<input id="recoveryEmail" type="email" autocomplete="username" required></label>
+          <div id="recoveryLogin"><label>Correo de Supabase<input id="recoveryEmail" type="email" autocomplete="username" required></label>
           <label>Contraseña de Supabase<input id="recoveryPassword" type="password" autocomplete="current-password" required></label>
-          <label>Código de recuperación<input id="recoveryCode" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" required></label>
+          </div><label>Código de recuperación<input id="recoveryCode" type="password" autocomplete="off" autocapitalize="characters" spellcheck="false" required></label>
           <label>Nuevo PIN para este dispositivo<input id="recoveryNewPin" type="password" autocomplete="new-password" minlength="8" required></label>
           <label>Confirmar nuevo PIN<input id="recoveryNewPin2" type="password" autocomplete="new-password" minlength="8" required></label>
           <button class="btn primary" type="submit">Recuperar y sincronizar</button>
           <div id="recoverySetupStatus" class="inline-status" role="status"></div>
         </form>
-        <p class="micro">Sin el código de recuperación o un respaldo cifrado, nadie puede reconstruir una bóveda perdida.</p>
+        <p class="micro">Sin el código de recuperación o un respaldo cifrado, nadie puede reconstruir una bóveda perdida.</p></div>
       </div>
     </section>
 
@@ -216,7 +232,7 @@
             <div class="owner-access-banner"><span>✓</span><div><strong>Dispositivo autorizado</strong><small id="ownerAccessStatus">Cuenta del propietario verificada</small></div></div>
             <p id="cloudStatus" class="muted">Comprobando configuración…</p>
             <div id="cloudLoginWrap" class="stack">
-              <div class="form-grid two"><label>Correo de Supabase Auth<input id="cloudEmail" type="email" autocomplete="username" placeholder="tu@email.com"></label><label>Contraseña de Supabase <small class="label-hint">Es la misma del acceso inicial; no es el PIN local.</small><input id="cloudPassword" type="password" autocomplete="current-password"></label></div>
+              <div class="form-grid two"><label>Correo de Supabase Auth<input id="cloudEmail" type="email" autocomplete="username" placeholder="tu@email.com"></label><label>Contraseña de la cuenta <small class="label-hint">Es la misma del acceso inicial; no es el PIN local.</small><input id="cloudPassword" type="password" autocomplete="current-password"></label></div>
               <button id="cloudLoginBtn" class="btn primary" type="button">Conectar cuenta de nube</button>
             </div>
             <div id="cloudSignedWrap" class="hidden">
@@ -258,7 +274,7 @@
 
           <div class="premium-card">
             <div class="card-title"><span>⌘</span><h3>Bloqueo y biometría</h3></div>
-            <div class="settings-line"><div><strong>Bloqueo automático</strong><small>Se bloquea al quedar inactiva</small></div><select id="lockTimeout"><option value="5">5 min</option><option value="15">15 min</option><option value="30">30 min</option><option value="0">Nunca</option></select></div>
+            <div class="settings-line"><div><strong>Bloqueo automático</strong><small>Se bloquea al quedar inactiva</small></div><select id="lockTimeout"><option value="5">5 min</option><option value="15">15 min</option><option value="30">30 min</option></select></div>
             <div class="settings-line"><div><strong>PIN o contraseña de la bóveda</strong><small>Cambia únicamente la protección local; no altera los expedientes, la firma, la recuperación ni la contraseña de Supabase.</small></div><button id="showChangePinBtn" class="btn secondary" type="button" aria-expanded="false">Cambiar</button></div>
             <form id="changePinForm" class="security-subform hidden" autocomplete="off">
               <label>PIN o contraseña actual<input id="currentVaultPin" type="password" autocomplete="current-password" required></label>
@@ -362,6 +378,7 @@
   <script src="quick-note.js"></script>
   <script src="emr-core.js"></script>
   <script src="emr.js"></script>
+  <script src="account.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

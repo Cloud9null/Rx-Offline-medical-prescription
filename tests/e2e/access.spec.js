@@ -1,0 +1,51 @@
+const {test,expect}=require('@playwright/test');
+test('private mobile recovery, sealed session and offline PIN',async({page,context})=>{
+  await page.setViewportSize({width:390,height:844});
+  const user={id:'test-user',email:'test@example.invalid'}, calls=[];
+  let fake;
+  await page.route('https://*.supabase.co/**',async route=>{
+    const req=route.request(),path=new URL(req.url()).pathname;
+    calls.push(req.method()+' '+path);
+    let status=200,json={};
+    if(path==='/auth/v1/token'&&req.postDataJSON().password==='wrong'){status=400;json={message:'Invalid login credentials'}}
+    else if(['/auth/v1/verify','/auth/v1/token'].includes(path))json={access_token:'demo-access',refresh_token:'demo-refresh',user};
+    else if(path==='/auth/v1/user')json=user;
+    else if(path.endsWith('/app_authorized_users'))json=[{enabled:true,role:'owner'}];
+    else if(path.endsWith('/vault_key_envelopes'))json=[{key_id:'test',envelope:fake.envelope}];
+    else if(path.endsWith('/vault/secret.json'))json=fake.secret;
+    else if(path.startsWith('/rest/v1/'))status=503;
+    await route.fulfill({status,json,headers:{'Access-Control-Allow-Origin':'*'}});
+  });
+  await page.goto('/');
+  fake=await page.evaluate(async()=>{
+    const x=RxSecureSync,k=await crypto.subtle.generateKey({name:'AES-GCM',length:256},true,['encrypt','decrypt']),code=x.generateRecoveryCode(),id='test-user';
+    return {code,envelope:await x.createRecoveryEnvelope(k,code,id),secret:await x.encryptSecretBundle(k,{format:'rx-vault-private-payload-v1',profile:{name:'Synthetic'},signing:{privateJwk:{}},settings:{theme:'midnightGold'}},id)};
+  });
+  await page.fill('#accessEmail',user.email);await page.fill('#accessPassword','wrong');await page.click('#accessForm button');
+  await expect(page.locator('#accessStatus')).toContainText('incorrectos');
+  await page.click('#forgotAccess');await page.click('#resetSend');
+  await page.fill('#resetLink','https://example.invalid/auth/v1/verify?type=recovery&token=demo');
+  for(const id of ['#resetNext','#resetAgain'])await page.fill(id,'synthetic-password-test');
+  await page.click('#resetSave');
+  await expect(page.locator('#resetMessage')).toContainText('original');
+  expect(calls).not.toContain('POST /auth/v1/verify');
+  const url=await page.evaluate(()=>RX_SUPABASE_CONFIG.url);
+  await page.fill('#resetLink',new URL('/auth/v1/verify?type=recovery&token=demo',url).href);
+  await page.click('#resetSave');await expect(page.locator('#accessStatus')).toContainText('actualizada');
+  expect(calls).toContain('PUT /auth/v1/user');await expect(page.locator('#mainView')).toBeHidden();
+  await page.fill('#accessPassword','synthetic-password-test');await page.click('#accessForm button');
+  await expect(page.locator('#recoveryCode')).toBeVisible();await expect(page.locator('#newVault')).toBeHidden();
+  await page.fill('#recoveryCode',fake.code);
+  for(const id of ['#recoveryNewPin','#recoveryNewPin2'])await page.fill(id,'9876543210');
+  await page.click('#recoverySetup button');await expect(page.locator('#mainView')).toBeVisible();
+  await page.waitForFunction(()=>localStorage.getItem('rxOfflineSupabaseSessionV1.sealed'));
+  expect(await page.evaluate(()=>JSON.stringify(localStorage))).not.toContain('demo-');
+  await page.evaluate(()=>document.querySelector('#lockNowBtn').click());
+  await expect(page.locator('#unlockView')).toBeVisible();
+  expect(await page.evaluate(()=>RxCloud.accessToken())).toBeNull();
+  await page.evaluate(()=>navigator.serviceWorker.ready.then(()=>true));
+  await context.setOffline(true);await page.reload();await expect(page.locator('#unlockView')).toBeVisible();
+  await page.fill('#unlockPin','9876543210');await page.click('#unlockForm button[type=submit]');
+  await expect(page.locator('#mainView')).toBeVisible();
+  expect(await page.evaluate(()=>RxCloud.accessToken())).toBe('demo-access');
+});

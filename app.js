@@ -86,13 +86,24 @@ function replaceLocalBackup(meta,payload){return new Promise((res,rej)=>{const t
 async function saveVault(){if(!state.vaultKey||!state.vault)return;const bytes=enc.encode(JSON.stringify(state.vault)),box=await encryptRaw(state.vaultKey,bytes);await dbPut('vault',{id:'payload',...box,updatedAt:new Date().toISOString()});}
 async function loadVault(key){const box=await dbGet('vault','payload');if(!box)throw new Error('No se encontró la bóveda.');const bytes=await decryptRaw(key,box);return JSON.parse(dec.decode(bytes))}
 async function keyFingerprint(publicJwk){const d=await sha256Bytes(`${publicJwk.x}.${publicJwk.y}`);return Array.from(d.slice(0,8)).map(x=>x.toString(16).padStart(2,'0')).join('').toUpperCase().match(/.{1,4}/g).join('-')}
+async function installVault(){
+  try{
+    const payload={id:'payload',...await encryptRaw(state.vaultKey,enc.encode(JSON.stringify(state.vault))),updatedAt:new Date().toISOString()};
+    await new Promise((resolve,reject)=>{
+      const tx=state.db.transaction(['meta','vault'],'readwrite');
+      tx.oncomplete=resolve;tx.onabort=()=>reject(Error('No se pudo instalar la bóveda. Si ya existe, vuelve a abrir Medivorix.'));
+      tx.objectStore('meta').add(state.meta);tx.objectStore('vault').add(payload);
+    });
+  }catch(err){state.vault=null;state.meta=null;state.vaultKey=null;throw err}
+}
 async function setupVault(pin){
+  if(state.meta||(!state.testAccess&&await window.RxCloud.hasRecovery()))throw Error('Ya existe una bóveda. Recupera la original.');
   if(!state.accessGranted&&!state.testAccess)throw new Error('Autoriza primero este dispositivo con la cuenta del propietario.');
   const vaultKey=await crypto.subtle.generateKey({name:'AES-GCM',length:256},true,['encrypt','decrypt']),raw=await crypto.subtle.exportKey('raw',vaultKey),salt=randomBytes(16),pinKey=await derivePinKey(pin,salt),wrapped=await encryptRaw(pinKey,new Uint8Array(raw));
   const signing=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']),privateJwk=await crypto.subtle.exportKey('jwk',signing.privateKey),publicJwk=await crypto.subtle.exportKey('jwk',signing.publicKey),fingerprint=await keyFingerprint(publicJwk);
   state.meta={id:'setup',version:4,salt:b64(salt),wrappedVaultKey:wrapped,biometric:null,vaultInstanceId:b64url(randomBytes(24)),ownerIdHash:state.accessOwnerHash||null,deviceAuthorizedAt:new Date().toISOString(),createdAt:new Date().toISOString()};
-  state.vaultKey=vaultKey;state.vault={profile:{name:'',role:'Medicina General',license:'',university:'Universidad del Valle de Mexico',address:'Heron Ramirez #680, Reynosa Tamaulipas C.P 88630. MEX',phone:'',email:'',signature:null},patients:[],recipes:[],settings:{theme:'midnightGold',logoStyle:'monogram',lockTimeout:5,profileDataVersion:26},signing:{privateJwk,publicJwk,keyFingerprint:fingerprint}};
-  await dbPut('meta',state.meta);await saveVault();if(navigator.storage?.persist)try{await navigator.storage.persist()}catch{}
+  state.vaultKey=vaultKey;state.vault={profile:{name:'',role:'Medicina General',license:'',university:'',address:'',phone:'',email:'',signature:null},patients:[],recipes:[],settings:{theme:'midnightGold',logoStyle:'monogram',lockTimeout:5,profileDataVersion:26},signing:{privateJwk,publicJwk,keyFingerprint:fingerprint}};
+  await installVault();if(navigator.storage?.persist)try{await navigator.storage.persist()}catch{}
 }
 async function wrapVaultKeyForPin(vaultKey,pin){const raw=await crypto.subtle.exportKey('raw',vaultKey),salt=randomBytes(16),pinKey=await derivePinKey(pin,salt),wrapped=await encryptRaw(pinKey,new Uint8Array(raw));return {salt:b64(salt),wrappedVaultKey:wrapped}}
 function dataUrlBytes(dataUrl){const match=String(dataUrl||'').match(/^data:([^;,]+);base64,(.+)$/);if(!match)throw new Error('Adjunto local inválido.');return unb64(match[2])}
@@ -124,14 +135,17 @@ async function enableCloudRecovery(){
 }
 async function recoverCloudVault(e){
   e.preventDefault();const email=$('#recoveryEmail').value.trim(),password=$('#recoveryPassword').value,code=$('#recoveryCode').value,newPin=$('#recoveryNewPin').value,confirmPin=$('#recoveryNewPin2').value;
-  if(!email||!password||!code)return setStatus($('#recoverySetupStatus'),'Completa correo, contraseña y código de recuperación.');if(newPin.length<8)return setStatus($('#recoverySetupStatus'),'El nuevo PIN debe tener al menos 8 caracteres.');if(newPin!==confirmPin)return setStatus($('#recoverySetupStatus'),'Los PIN nuevos no coinciden.');
+  const signed=$('#recoveryLogin').hidden;
+  if(state.meta||!state.accessGranted)return;
+  if((!signed&&(!email||!password))||!code)return setStatus($('#recoverySetupStatus'),'Completa correo, contraseña y código de recuperación.');if(newPin.length<8)return setStatus($('#recoverySetupStatus'),'El nuevo PIN debe tener al menos 8 caracteres.');if(newPin!==confirmPin)return setStatus($('#recoverySetupStatus'),'Los PIN nuevos no coinciden.');
   setStatus($('#recoverySetupStatus'),'Validando cuenta y recuperando la llave cifrada…');
   try{
-    const user=await window.RxCloud.signIn(email,password),access=await window.RxCloud.authorizeUser(),envelope=await window.RxCloud.loadRecoveryEnvelope(),vaultKey=await window.RxSecureSync.unwrapRecoveryEnvelope(envelope,code,user.id),secretEnvelope=await window.RxCloud.downloadVaultSecret(),secret=await window.RxSecureSync.decryptSecretBundle(vaultKey,secretEnvelope,user.id),pinBox=await wrapVaultKeyForPin(vaultKey,newPin);
+    if(!signed)await window.RxCloud.signIn(email,password);
+    const user=await validateCloudAccess(),envelope=await window.RxCloud.loadRecoveryEnvelope(),vaultKey=await window.RxSecureSync.unwrapRecoveryEnvelope(envelope,code,user.id),secretEnvelope=await window.RxCloud.downloadVaultSecret(),secret=await window.RxSecureSync.decryptSecretBundle(vaultKey,secretEnvelope,user.id),pinBox=await wrapVaultKeyForPin(vaultKey,newPin);
     if(secret?.format!=='rx-vault-private-payload-v1'||!secret?.signing?.privateJwk)throw new Error('El respaldo privado no contiene la identidad de firma.');
-    state.accessGranted=true;state.accessRole=access.role;state.accessOwnerHash=await ownerIdHash(user.id);
+
     state.meta={id:'setup',version:4,...pinBox,biometric:null,vaultInstanceId:b64url(randomBytes(24)),ownerIdHash:state.accessOwnerHash,deviceAuthorizedAt:new Date().toISOString(),createdAt:new Date().toISOString(),recoveredAt:new Date().toISOString()};state.vaultKey=vaultKey;state.vault={profile:secret.profile||{},patients:[],recipes:[],manualFolioLedger:secret.manualFolioLedger||[],manualPrintLog:secret.manualPrintLog||[],settings:{...(secret.settings||{}),recovery:{enabled:true,keyId:envelope.keyId,updatedAt:envelope.createdAt||new Date().toISOString()}},signing:secret.signing};
-    await dbPut('meta',state.meta);await saveVault();$('#recoveryPassword').value=$('#recoveryCode').value=$('#recoveryNewPin').value=$('#recoveryNewPin2').value='';await afterUnlock();toast('Bóveda e identidad recuperadas; sincronización en curso');
+    await installVault();$('#recoveryPassword').value=$('#recoveryCode').value=$('#recoveryNewPin').value=$('#recoveryNewPin2').value='';await afterUnlock();toast('Bóveda e identidad recuperadas; sincronización en curso');
   }catch(err){setStatus($('#recoverySetupStatus'),err.message||'No se pudo recuperar la bóveda. No se modificaron datos locales.')}
 }
 async function unlockWithPin(pin){const pinKey=await derivePinKey(pin,unb64(state.meta.salt));const raw=await decryptRaw(pinKey,state.meta.wrappedVaultKey),key=await crypto.subtle.importKey('raw',raw,{name:'AES-GCM'},true,['encrypt','decrypt']);const vault=await loadVault(key);state.vaultKey=key;state.vault=vault;}
@@ -265,7 +279,7 @@ async function deauthorizeCurrentDevice(message='Este dispositivo fue desautoriz
   clearTimeout(state.accessCheckTimer);clearTimeout(state.cloudSyncTimer);clearTimeout(state.lockTimer);
   try{await window.RxCloud?.signOut?.('local')}catch{}
   if(state.meta){state.meta.ownerIdHash=null;state.meta.deviceAuthorizedAt=null;await dbPut('meta',state.meta)}
-  window.RxEMR?.onLock?.();state.vault=null;state.vaultKey=null;state.cloudUser=null;state.accessGranted=false;state.accessRole=null;state.accessOwnerHash=null;state.accessSessionId=null;
+  lock();state.vault=null;state.vaultKey=null;state.cloudUser=null;state.accessGranted=false;state.accessRole=null;state.accessOwnerHash=null;state.accessSessionId=null;
   showAuth('access');setStatus($('#accessStatus'),message);
 }
 function scheduleAccessCheck(){
@@ -273,28 +287,41 @@ function scheduleAccessCheck(){
   state.accessCheckTimer=setTimeout(async()=>{if(!state.vault)return;if(navigator.onLine){try{await validateCloudAccess()}catch(err){if(err?.status===403)return deauthorizeCurrentDevice('La sesión de este dispositivo fue revocada. Inicia sesión nuevamente para autorizarlo.')}}scheduleAccessCheck()},60000);
 }
 async function resolveInitialAccess(){
-  state.testAccess=(['localhost','127.0.0.1'].includes(location.hostname)&&new URLSearchParams(location.search).get('e2e')==='1');
+  state.testAccess=(location.protocol==='http:'&&!window.ClinovyraRuntime?.nativeOrigin()&&['localhost','127.0.0.1'].includes(location.hostname)&&new URLSearchParams(location.search).get('e2e')==='1');
   if(state.testAccess){state.accessGranted=true;state.accessRole='test';state.accessOwnerHash='local-e2e';return showAuth(state.meta?'unlock':'setup')}
   if(state.meta?.ownerIdHash){state.accessGranted=true;state.accessOwnerHash=state.meta.ownerIdHash;return showAuth('unlock')}
   await initCloudState();
-  if(state.cloudUser){try{await validateCloudAccess();return showAuth(state.meta?'unlock':'setup')}catch(err){await window.RxCloud.signOut().catch(()=>{});state.cloudUser=null;setStatus($('#accessStatus'),err.message)}}
+  if(state.cloudUser){try{await validateCloudAccess();return await showAuthorizedDevice()}catch(err){await window.RxCloud.signOut().catch(()=>{});state.cloudUser=null;setStatus($('#accessStatus'),err.message)}}
   showAuth('access');if(!navigator.onLine)setStatus($('#accessStatus'),'Conéctate a internet para autorizar este dispositivo por primera vez.');
+}
+async function showAuthorizedDevice(){
+  if(state.meta)return showAuth('unlock');
+  const existing=await window.RxCloud.hasRecovery();
+  $('#newVault').hidden=existing;
+  $('#recoveryLogin').hidden=true;
+  $('#recoveryEmail').disabled=$('#recoveryPassword').disabled=true;
+  if(existing){
+    $('#setupView h2').textContent='Recupera tu bóveda';
+    $('#setupView .muted').textContent='Usa el código de recuperación guardado en tu otro dispositivo. El PIN nuevo solo se usará aquí.';
+    $('#recoverySetup').classList.remove('hidden');
+    $('#showRecoverySetupBtn').classList.add('hidden');
+  }
+  showAuth('setup');
 }
 async function submitAccess(e){
   e.preventDefault();const email=$('#accessEmail').value.trim(),password=$('#accessPassword').value;if(!email||!password)return setStatus($('#accessStatus'),'Escribe el correo y la contraseña autorizados.');
   setStatus($('#accessStatus'),'Verificando cuenta y autorización…');
-  try{await window.RxCloud.signIn(email,password);await validateCloudAccess();$('#accessPassword').value='';setStatus($('#accessStatus'),'Dispositivo autorizado.',true);showAuth(state.meta?'unlock':'setup')}
-  catch(err){await window.RxCloud?.signOut?.().catch(()=>{});state.cloudUser=null;state.accessGranted=false;setStatus($('#accessStatus'),err.message||'No fue posible autorizar este dispositivo.')}
+  try{await window.RxCloud.signIn(email,password);await validateCloudAccess();$('#accessPassword').value='';await showAuthorizedDevice();setStatus($('#accessStatus'),'Dispositivo autorizado.',true)}
+  catch(err){await window.RxCloud?.signOut?.().catch(()=>{});state.cloudUser=null;state.accessGranted=false;$('#accessPassword').value='';
+    setStatus($('#accessStatus'),/invalid login credentials/i.test(err.message)?'Correo o contraseña incorrectos. Usa la contraseña de la cuenta, no el PIN. Si no la recuerdas, toca «Olvidé mi contraseña».':'No se pudo confirmar el acceso. Revisa tu conexión y tu cuenta.')}
 }
 async function migrateProfileDefaults(){
   if(!state.vault?.profile)return;
   state.vault.settings=state.vault.settings||{};
   let changed=false;
   if(Number(state.vault.settings.profileDataVersion||0)<26){
-    if(!state.vault.profile.university)state.vault.profile.university='Universidad del Valle de Mexico';
-    if(!state.vault.profile.address)state.vault.profile.address='Heron Ramirez #680, Reynosa Tamaulipas C.P 88630. MEX';
     state.vault.settings.logoStyle=state.vault.settings.logoStyle||'monogram';
-    (state.vault.patients||[]).forEach(p=>{const sx=sexCode(p.sex)||'F';if(p.sex!==sx){p.sex=sx;changed=true;}});
+    (state.vault.patients||[]).forEach(p=>{const sx=sexCode(p.sex)||'';if(p.sex!==sx){p.sex=sx;changed=true;}});
     state.vault.settings.profileDataVersion=26;
     changed=true;
   }
@@ -381,6 +408,7 @@ async function performCloudSync({quiet=false}={}){
   }
 }
 function queueCloudSync(){
+  if(!state.vault)return;
   state.cloudRevision=(state.cloudRevision||0)+1;
   clearTimeout(state.cloudSyncTimer);
   state.cloudSyncState='pending';state.cloudSyncError='';updateCloudUI();
@@ -394,8 +422,12 @@ async function afterUnlock(){
   if(!state.accessGranted&&!state.meta?.ownerIdHash&&!state.testAccess){state.vault=null;state.vaultKey=null;return showAuth('access')}
   state.accessGranted=true;state.accessOwnerHash=state.meta?.ownerIdHash||state.accessOwnerHash;
   applyTheme(state.vault.settings.theme);
+  await window.RxCloud.unlockSession(state.vaultKey);
+  if(!state.vault)return;
+  if(![5,15,30].includes(state.vault.settings.lockTimeout))state.vault.settings.lockTimeout=5;
   await migrateProfileDefaults();
   await prepareEncryptedDocuments();
+  if(!state.vault)return;
   showAuth('main');
   window.RxEMR?.init?.(state.vault,{save:saveVault,queueSync:queueCloudSync,toast,encryptDocument:(bytes,meta)=>window.RxSecureSync.encryptDocument(state.vaultKey,bytes,meta),decryptDocument:(box,meta)=>window.RxSecureSync.decryptDocument(state.vaultKey,box,meta),cloud:()=>window.RxCloud,openPatient:()=>openPatientDialog(),navigateRaw:navigate,openRxForPatient:id=>{$('#rxPatientSearch').value='';navigate('rx');selectRxPatient(id)},openRecipe:id=>{navigate('history');openRecipe(id);}});
   window.RxQuickNote?.init?.({getToken:()=>window.RxCloud?.accessToken?.(),toast});
@@ -403,12 +435,19 @@ async function afterUnlock(){
   navigate('home');
   scheduleLock();
   await initCloudState();
-  if(state.cloudUser){
+  if(state.vault&&state.cloudUser&&navigator.onLine){
     try{await validateCloudAccess();scheduleAccessCheck();setStatus($('#cloudSyncStatus'),'Sesión de nube restaurada · sincronizando…');if(navigator.onLine)await runCloudSync({quiet:true});else updateCloudUI()}
-    catch(err){await window.RxCloud.signOut().catch(()=>{});state.cloudUser=null;updateCloudUI('Sesión de nube no autorizada; la bóveda local permanece protegida.');setStatus($('#cloudSyncStatus'),err.message)}
+    catch(err){if(!state.vault)return;if(![401,403].includes(err.status))return updateCloudUI('No se pudo validar la nube. Datos locales disponibles.');await window.RxCloud.signOut().catch(()=>{});state.cloudUser=null;updateCloudUI('Sesión de nube no autorizada; la bóveda local permanece protegida.');setStatus($('#cloudSyncStatus'),err.message)}
   }
 }
-function lock(){window.RxEMR?.onLock?.();window.RxQuickNote?.onLock?.();state.pendingBiometric=null;state.vault=null;state.vaultKey=null;clearTimeout(state.lockTimer);clearTimeout(state.accessCheckTimer);$('#unlockPin').value='';$('#biometricUnlockBtn').classList.toggle('hidden',!state.meta?.biometric||nativeBiometricUnsupported());closeNavigation();showAuth('unlock');}
+function lock(){
+  clearTimeout(state.cloudSyncTimer);
+  window.RxCloud.suspend();state.cloudUser=null;
+  for(const modal of document.querySelectorAll('dialog[open]'))modal.close();
+  visibleRecoveryCode='';$('#recoveryCodeValue').textContent='';
+  $('#printArea').replaceChildren();state.pendingEmit=null;state.pendingReview=null;
+  for(const input of document.querySelectorAll('input[type=password]'))input.value='';
+  window.RxEMR?.onLock?.();window.RxQuickNote?.onLock?.();state.pendingBiometric=null;state.vault=null;state.vaultKey=null;clearTimeout(state.lockTimer);clearTimeout(state.accessCheckTimer);$('#unlockPin').value='';$('#biometricUnlockBtn').classList.toggle('hidden',!state.meta?.biometric||nativeBiometricUnsupported());closeNavigation();showAuth('unlock');}
 function scheduleLock(){clearTimeout(state.lockTimer);const min=Number(state.vault?.settings?.lockTimeout||0);if(min>0)state.lockTimer=setTimeout(lock,min*60000)}
 function updateDock(name){
   const dock=$('#mobileDock');if(!dock)return;
@@ -735,12 +774,27 @@ function bindEvents(){
   $('#cloudSyncBtn')?.addEventListener('click',()=>runCloudSync({quiet:false}));
   $('#refreshSessionsBtn')?.addEventListener('click',refreshSessions);$('#signOutOthersBtn')?.addEventListener('click',signOutOtherSessions);$('#deauthorizeDeviceBtn')?.addEventListener('click',async()=>{if(!confirm('¿Desautorizar este dispositivo? Necesitarás la cuenta Supabase y el PIN para volver a entrar. Tus datos cifrados locales no se borrarán.'))return;await deauthorizeCurrentDevice('Este dispositivo fue desautorizado correctamente. Los datos cifrados locales se conservaron.')});
   window.addEventListener('rx-cloud-auth',e=>{const next=e.detail?.user||null;if(next?.id!==state.cloudUser?.id){state.cloudSyncState='pending';state.cloudSyncError=''}state.cloudUser=next;updateCloudUI()});
-  ['pointerdown','keydown','touchstart'].forEach(ev=>document.addEventListener(ev,()=>{if(state.vault)scheduleLock()},{passive:true}));document.addEventListener('visibilitychange',()=>{if(document.hidden)state.hiddenAt=Date.now();else if(state.vault&&state.hiddenAt){const min=Number(state.vault.settings.lockTimeout||0);if(min>0&&Date.now()-state.hiddenAt>min*60000)lock();else scheduleLock();state.hiddenAt=null;}});
+  ['pointerdown','keydown','touchstart','input'].forEach(ev=>document.addEventListener(ev,()=>{if(state.vault)scheduleLock()},{passive:true}));
+  function privacy(hidden){
+    if(hidden){
+      if(!state.hiddenAt)state.hiddenAt=Date.now();
+    }else{
+      if(state.hiddenAt&&state.vault&&Date.now()-state.hiddenAt>=30000)lock();
+      state.hiddenAt=null;
+    }
+    document.documentElement.classList.toggle('private-view',hidden);
+    $('#privacyCover').hidden=!hidden;
+  }
+  window.addEventListener('pagehide',()=>privacy(true));
+  window.addEventListener('pageshow',()=>privacy(document.hidden));
+  document.addEventListener('visibilitychange',()=>privacy(document.hidden));
 }
 function initPlatformUi(){const ios=/iPhone|iPad|iPod/i.test(navigator.userAgent),standalone=window.matchMedia?.('(display-mode: standalone)')?.matches||navigator.standalone===true,native=window.ClinovyraRuntime?.nativeOrigin();document.documentElement.classList.toggle('ios-device',ios);document.documentElement.classList.toggle('ios-pwa',ios&&(standalone||native));document.documentElement.classList.toggle('native-shell',!!native)}
 async function init(){
   if(!window.crypto?.subtle||!window.indexedDB){alert('Este navegador no ofrece las APIs criptográficas/almacenamiento necesarias. Usa Safari/Chrome moderno mediante HTTPS.');return;}
-  initPlatformUi();applyTheme('midnightGold');state.db=await openDb();state.meta=await dbGet('meta','setup');state.profilePad=new SignaturePad($('#profileSignatureCanvas'));state.rxPad=new SignaturePad($('#rxSignatureCanvas'));bindEvents();if(!window.ClinovyraRuntime?.nativeOrigin()&&'serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost'))navigator.serviceWorker.register('./sw.js').catch(()=>{});$('#biometricUnlockBtn').classList.toggle('hidden',!state.meta?.biometric||nativeBiometricUnsupported());await resolveInitialAccess();
+  initPlatformUi();
+  $('#iosHelp').hidden=!document.documentElement.classList.contains('ios-device')||document.documentElement.classList.contains('ios-pwa');
+  applyTheme('midnightGold');state.db=await openDb();state.meta=await dbGet('meta','setup');state.profilePad=new SignaturePad($('#profileSignatureCanvas'));state.rxPad=new SignaturePad($('#rxSignatureCanvas'));bindEvents();if(!window.ClinovyraRuntime?.nativeOrigin()&&'serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost'||location.hostname==='127.0.0.1'))navigator.serviceWorker.register('./sw.js').catch(()=>{});$('#biometricUnlockBtn').classList.toggle('hidden',!state.meta?.biometric||nativeBiometricUnsupported());await resolveInitialAccess();
   window.addEventListener('online',()=>{updateCloudUI();if(state.vault&&state.cloudUser){queueCloudSync();scheduleAccessCheck()}});window.addEventListener('offline',()=>updateCloudUI());
 }
 init().catch(err=>{console.error(err);alert('Error al iniciar Rx Offline: '+err.message)});

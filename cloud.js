@@ -9,27 +9,62 @@ let refreshInFlight=null;
 function configured(){return /^https:\/\/.+\.supabase\.co$/i.test(String(cfg.url||''))&&String(cfg.publishableKey||'').length>20&&!String(cfg.publishableKey).includes('PASTE_')}
 function base(){return String(cfg.url||'').replace(/\/$/,'')}
 function emitAuth(){window.dispatchEvent(new CustomEvent('rx-cloud-auth',{detail:{user:currentUser}}))}
-function loadStoredSession(){try{const x=JSON.parse(localStorage.getItem(SESSION_KEY)||'null');if(x?.access_token&&x?.refresh_token)return x}catch{}return null}
-function saveSession(s){session=s||null;currentUser=s?.user||null;try{if(s)localStorage.setItem(SESSION_KEY,JSON.stringify(s));else localStorage.removeItem(SESSION_KEY)}catch{}emitAuth()}
+let storageKey=null,epoch=0,revision=0;
+const BOX=SESSION_KEY+'.sealed';
+function suspend(){
+  epoch++;revision++;session=null;currentUser=null;storageKey=null;refreshInFlight=null;
+}
+function saveSession(s){
+  session=s||null;currentUser=s?.user||null;
+  const version=++revision;
+  if(!s){try{localStorage.removeItem(BOX);localStorage.removeItem(SESSION_KEY)}catch{}}
+  else if(storageKey){
+    const iv=crypto.getRandomValues(new Uint8Array(12));
+    const plain=new TextEncoder().encode(JSON.stringify(s));
+    crypto.subtle.encrypt({name:'AES-GCM',iv},storageKey,plain).then(bytes=>{
+      if(version!==revision)return;
+      localStorage.setItem(BOX,JSON.stringify({iv:[...iv],data:[...new Uint8Array(bytes)]}));
+      localStorage.removeItem(SESSION_KEY);
+    }).catch(()=>console.warn('Sesión disponible solo en memoria.'));
+  }
+  emitAuth();
+}
+async function unlockSession(key){
+  const generation=epoch;
+  const seed=await crypto.subtle.importKey('raw',await crypto.subtle.exportKey('raw',key),'HKDF',false,['deriveKey']);
+  const derived=await crypto.subtle.deriveKey({name:'HKDF',hash:'SHA-256',salt:new Uint8Array(32),info:new TextEncoder().encode('medivorix-local-auth-v1')},seed,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  if(generation!==epoch)return;
+  storageKey=derived;
+  if(session){saveSession(session);return}
+  try{
+    let previous;
+    const sealed=JSON.parse(localStorage.getItem(BOX)||'null');
+    if(sealed){
+      const raw=await crypto.subtle.decrypt({name:'AES-GCM',iv:new Uint8Array(sealed.iv)},derived,new Uint8Array(sealed.data));
+      previous=JSON.parse(new TextDecoder().decode(raw));
+    }else previous=JSON.parse(localStorage.getItem(SESSION_KEY)||'null');
+    if(generation===epoch&&previous?.access_token&&previous?.refresh_token)saveSession(previous);
+  }catch{/* No readable session: allow the local vault and require cloud login. */}
+}
 function apiHeaders(accessToken=null,extra={}){const h={'apikey':cfg.publishableKey,'Accept':'application/json',...extra};if(accessToken)h.Authorization='Bearer '+accessToken;return h}
 async function parseResponse(r){const text=await r.text();let body=null;if(text){try{body=JSON.parse(text)}catch{body=text}}if(!r.ok){const detail=body?.details||body?.hint||body?.message||body?.msg||body?.error_description||body?.error||`HTTP ${r.status}`;const code=body?.code?` [${body.code}]`:'';const e=new Error(`${detail}${code}`);e.status=r.status;e.body=body;throw e}return body}
-async function request(url,options={}){try{return await parseResponse(await fetch(url,options))}catch(err){if(err instanceof TypeError){let endpoint='Supabase';try{endpoint=new URL(url).pathname}catch{}throw new Error(`No se pudo alcanzar ${endpoint}. La bóveda local sigue funcionando.`)}throw err}}
+async function request(url,options={}){try{return await parseResponse(await fetch(url,{...options,credentials:'omit',cache:'no-store',redirect:'error'}))}catch(err){if(err instanceof TypeError){let endpoint='Supabase';try{endpoint=new URL(url).pathname}catch{}throw new Error(`No se pudo alcanzar ${endpoint}. La bóveda local sigue funcionando.`)}throw err}}
 function refreshSession(){
   if(refreshInFlight)return refreshInFlight;
-  const job=(async()=>{if(!session?.refresh_token)throw new Error('La sesión de Supabase expiró. Inicia sesión otra vez.');const data=await request(base()+'/auth/v1/token?grant_type=refresh_token',{method:'POST',headers:apiHeaders(null,{'Content-Type':'application/json'}),body:JSON.stringify({refresh_token:session.refresh_token})});const next={...data,expires_at:Date.now()+Number(data.expires_in||3600)*1000};saveSession(next);return next})();
+  const generation=epoch;const job=(async()=>{if(!session?.refresh_token)throw new Error('La sesión de Supabase expiró. Inicia sesión otra vez.');const data=await request(base()+'/auth/v1/token?grant_type=refresh_token',{method:'POST',headers:apiHeaders(null,{'Content-Type':'application/json'}),body:JSON.stringify({refresh_token:session.refresh_token})});const next={...data,expires_at:Date.now()+Number(data.expires_in||3600)*1000};if(generation!==epoch)throw Error('Sesión bloqueada');saveSession(next);return next})();
   refreshInFlight=job;job.finally(()=>{if(refreshInFlight===job)refreshInFlight=null}).catch(()=>{});return job;
 }
-async function ensureSession(){if(!session)session=loadStoredSession();if(!session)return null;currentUser=session.user||currentUser;const exp=Number(session.expires_at||0);if(exp&&Date.now()>exp-60000){try{await refreshSession()}catch(err){if(!navigator.onLine)return session;saveSession(null);throw err}}return session}
+async function ensureSession(){if(!session)return null;currentUser=session.user||currentUser;const exp=Number(session.expires_at||0);if(exp&&Date.now()>exp-60000){try{await refreshSession()}catch(err){if(!navigator.onLine||!session||![400,401,403].includes(err.status))throw err;saveSession(null);throw err}}return session}
 async function accessToken(){const s=await ensureSession();return s?.access_token||null}
-async function authUser(retried=false){const token=await accessToken();if(!token)return null;try{const u=await request(base()+'/auth/v1/user',{headers:apiHeaders(token)});currentUser=u||null;if(session&&u){session.user=u;saveSession(session)}return currentUser}catch(err){if(!retried&&err.status===401&&session?.refresh_token){if(session.access_token===token)await refreshSession();return authUser(true)}throw err}}
-async function init(){if(!configured())return {configured:false,user:null};session=loadStoredSession();currentUser=session?.user||null;if(session&&navigator.onLine){try{await authUser()}catch(err){console.warn('Supabase session:',err.message)}}return {configured:true,user:currentUser}}
-async function signIn(email,password){if(!configured())throw new Error('Supabase todavía no está configurado.');const data=await request(base()+'/auth/v1/token?grant_type=password',{method:'POST',headers:apiHeaders(null,{'Content-Type':'application/json'}),body:JSON.stringify({email,password})});if(!data?.access_token)throw new Error('Supabase no devolvió una sesión válida.');data.expires_at=Date.now()+Number(data.expires_in||3600)*1000;saveSession(data);return currentUser}
+async function authUser(retried=false){const token=await accessToken();if(!token)return null;try{const u=await request(base()+'/auth/v1/user',{headers:apiHeaders(token)});if(session?.access_token!==token)throw Error('La sesión cambió');currentUser=u||null;if(session&&u){session.user=u;saveSession(session)}return currentUser}catch(err){if(!retried&&err.status===401&&session?.refresh_token){if(session?.access_token===token)await refreshSession();return authUser(true)}throw err}}
+async function init(){if(!configured())return {configured:false,user:null};currentUser=session?.user||null;if(session&&navigator.onLine){try{await authUser()}catch(err){console.warn('Supabase session:',err.message)}}return {configured:true,user:currentUser}}
+async function signIn(email,password){const generation=epoch;if(!configured())throw new Error('Supabase todavía no está configurado.');const data=await request(base()+'/auth/v1/token?grant_type=password',{method:'POST',headers:apiHeaders(null,{'Content-Type':'application/json'}),body:JSON.stringify({email,password})});if(!data?.access_token)throw new Error('Supabase no devolvió una sesión válida.');data.expires_at=Date.now()+Number(data.expires_in||3600)*1000;if(generation!==epoch)throw Error('Sesión bloqueada');saveSession(data);return currentUser}
 async function signOut(scope='local'){
   if(!['local','others','global'].includes(scope))throw new Error('Alcance de cierre de sesión inválido.');
-  const token=await accessToken();if(token&&navigator.onLine)await request(`${base()}/auth/v1/logout?scope=${scope}`,{method:'POST',headers:apiHeaders(token)});
-  if(scope!=='others')saveSession(null);
+  try{const token=await accessToken();if(token&&navigator.onLine)await request(`${base()}/auth/v1/logout?scope=${scope}`,{method:'POST',headers:apiHeaders(token)});
+  }finally{if(scope!=='others'){epoch++;saveSession(null)}}
 }
-async function user(){if(!configured())return null;if(!session)session=loadStoredSession();if(!session)return null;if(!navigator.onLine){currentUser=session.user||null;return currentUser}return authUser()}
+async function user(){if(!configured())return null;if(!session)return null;if(!navigator.onLine){currentUser=session.user||null;return currentUser}return authUser()}
 async function authorizeUser(){
   if(!navigator.onLine)throw new Error('La primera autorización de este dispositivo requiere internet.');
   const u=await authUser(),token=await accessToken();if(!u||!token)throw new Error('Inicia sesión con la cuenta autorizada.');
@@ -45,6 +80,13 @@ async function storagePut(path,value,{upsert=false}={}){const token=await access
 async function storageGet(path){const token=await accessToken();if(!token)throw new Error('Inicia sesión en Supabase primero.');return request(`${base()}/storage/v1/object/authenticated/${PRIVATE_BUCKET}/${encodePath(path)}`,{headers:apiHeaders(token,{'Cache-Control':'no-store'})})}
 function ownerPath(suffix){if(!currentUser?.id)throw new Error('Sesión Supabase requerida.');return `${currentUser.id}/${suffix}`}
 async function saveRecoveryEnvelope(envelope){const token=await accessToken();if(!token||!currentUser?.id)throw new Error('Inicia sesión en Supabase primero.');const rows=await request(`${base()}/rest/v1/vault_key_envelopes?on_conflict=user_id`,{method:'POST',headers:apiHeaders(token,{'Content-Type':'application/json','Prefer':'resolution=merge-duplicates,return=representation'}),body:JSON.stringify({user_id:currentUser.id,key_id:envelope.keyId,envelope,updated_at:new Date().toISOString()})});return rows?.[0]||null}
+async function hasRecovery(){
+  const token=await accessToken();
+  if(!token)throw Error('Inicia sesión para consultar la recuperación.');
+  const rows=await request(base()+'/rest/v1/vault_key_envelopes?select=key_id&limit=1',{headers:apiHeaders(token)});
+  if(!Array.isArray(rows))throw Error('No se pudo consultar la recuperación.');
+  return rows.length>0;
+}
 async function loadRecoveryEnvelope(){const token=await accessToken();if(!token)throw new Error('Inicia sesión en Supabase primero.');const rows=await request(`${base()}/rest/v1/vault_key_envelopes?select=key_id,envelope,updated_at&limit=1`,{headers:apiHeaders(token,{'Cache-Control':'no-store'})});if(!rows?.[0]?.envelope)throw new Error('Esta cuenta todavía no tiene recuperación cifrada configurada.');return rows[0].envelope}
 async function uploadVaultSecret(envelope){return storagePut(ownerPath('vault/secret.json'),envelope,{upsert:true})}
 async function downloadVaultSecret(){return storageGet(ownerPath('vault/secret.json'))}
@@ -134,6 +176,6 @@ async function syncRecipe(rec,vault,canonicalFactory){return syncVault(vault,can
 async function listSessions(){const rows=await rpc('rx_list_my_sessions',{},true);return Array.isArray(rows)?rows:[]}
 async function revokeSession(sessionId){if(!sessionId)throw new Error('Sesión inválida.');return rpc('rx_revoke_my_session',{p_session_id:sessionId},true)}
 async function signOutOthers(){return signOut('others')}
-window.RxCloud={configured,init,signIn,signOut,signOutOthers,user,authorizeUser,currentSessionId,listSessions,revokeSession,accessToken,healthcheck,syncVault,syncRecipe,syncEmr,saveRecoveryEnvelope,loadRecoveryEnvelope,uploadVaultSecret,downloadVaultSecret,syncDocumentUploads,syncDocumentDownloads,config:()=>({url:cfg.url||'',configured:configured()})};
+window.RxCloud={unlockSession,suspend,hasRecovery,configured,init,signIn,signOut,signOutOthers,user,authorizeUser,currentSessionId,listSessions,revokeSession,accessToken,healthcheck,syncVault,syncRecipe,syncEmr,saveRecoveryEnvelope,loadRecoveryEnvelope,uploadVaultSecret,downloadVaultSecret,syncDocumentUploads,syncDocumentDownloads,config:()=>({url:cfg.url||'',configured:configured()})};
 })();
 
