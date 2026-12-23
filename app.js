@@ -79,8 +79,8 @@ async function ownerIdHash(userId){const digest=await sha256Bytes(`rx-owner-v1:$
 async function derivePinKey(pin,salt){const base=await crypto.subtle.importKey('raw',enc.encode(pin),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt,iterations:250000},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])}
 async function encryptRaw(key,bytes){const iv=randomBytes(12),ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,bytes);return{iv:b64(iv),data:b64(ct)}}
 async function decryptRaw(key,obj){return new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(obj.iv)},key,unb64(obj.data)))}
-function openDb(){return new Promise((res,rej)=>{const r=indexedDB.open('rxOfflineV2',2);r.onupgradeneeded=()=>{const db=r.result;if(!db.objectStoreNames.contains('meta'))db.createObjectStore('meta',{keyPath:'id'});if(!db.objectStoreNames.contains('vault'))db.createObjectStore('vault',{keyPath:'id'});};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);})}
-function dbGet(store,id){return new Promise((res,rej)=>{const tx=state.db.transaction(store,'readonly'),r=tx.objectStore(store).get(id);r.onsuccess=()=>res(r.result||null);r.onerror=()=>rej(r.error);})}
+function openDb(name='rxOfflineV2'){return new Promise((res,rej)=>{const r=indexedDB.open(name,2);r.onupgradeneeded=()=>{const db=r.result;if(!db.objectStoreNames.contains('meta'))db.createObjectStore('meta',{keyPath:'id'});if(!db.objectStoreNames.contains('vault'))db.createObjectStore('vault',{keyPath:'id'});};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);})}
+function dbGet(store,id,db=state.db){return new Promise((res,rej)=>{const tx=db.transaction(store,'readonly'),r=tx.objectStore(store).get(id);r.onsuccess=()=>res(r.result||null);r.onerror=()=>rej(r.error);})}
 function dbPut(store,obj){return new Promise((res,rej)=>{const tx=state.db.transaction(store,'readwrite'),r=tx.objectStore(store).put(obj);r.onsuccess=()=>res();r.onerror=()=>rej(r.error);})}
 function replaceLocalBackup(meta,payload){return new Promise((res,rej)=>{const tx=state.db.transaction(['meta','vault'],'readwrite');tx.objectStore('meta').put(meta);tx.objectStore('vault').put(payload);tx.oncomplete=()=>res();tx.onerror=()=>rej(tx.error);tx.onabort=()=>rej(tx.error||new Error('No se pudo guardar el respaldo.'));})}
 async function saveVault(){if(!state.vaultKey||!state.vault)return;const bytes=enc.encode(JSON.stringify(state.vault)),box=await encryptRaw(state.vaultKey,bytes);await dbPut('vault',{id:'payload',...box,updatedAt:new Date().toISOString()});}
@@ -97,12 +97,16 @@ async function installVault(){
   }catch(err){state.vault=null;state.meta=null;state.vaultKey=null;throw err}
 }
 async function setupVault(pin){
+  if(state.localOnly)throw Error('Usa el formulario de espacio local.');
   if(state.meta||(!state.testAccess&&await window.RxCloud.hasRecovery()))throw Error('Ya existe una bóveda. Recupera la original.');
   if(!state.accessGranted&&!state.testAccess)throw new Error('Autoriza primero este dispositivo con la cuenta del propietario.');
+  await createFreshVault(pin);
+}
+async function createFreshVault(pin){
   const vaultKey=await crypto.subtle.generateKey({name:'AES-GCM',length:256},true,['encrypt','decrypt']),raw=await crypto.subtle.exportKey('raw',vaultKey),salt=randomBytes(16),pinKey=await derivePinKey(pin,salt),wrapped=await encryptRaw(pinKey,new Uint8Array(raw));
   const signing=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']),privateJwk=await crypto.subtle.exportKey('jwk',signing.privateKey),publicJwk=await crypto.subtle.exportKey('jwk',signing.publicKey),fingerprint=await keyFingerprint(publicJwk);
-  state.meta={id:'setup',version:4,salt:b64(salt),wrappedVaultKey:wrapped,biometric:null,vaultInstanceId:b64url(randomBytes(24)),ownerIdHash:state.accessOwnerHash||null,deviceAuthorizedAt:new Date().toISOString(),createdAt:new Date().toISOString()};
-  state.vaultKey=vaultKey;state.vault={profile:{name:'',role:'Medicina General',license:'',university:'',address:'',phone:'',email:'',signature:null},patients:[],recipes:[],settings:{theme:'midnightGold',logoStyle:'monogram',lockTimeout:5,profileDataVersion:26},signing:{privateJwk,publicJwk,keyFingerprint:fingerprint}};
+  state.meta={id:'setup',version:4,localOnly:state.localOnly,salt:b64(salt),wrappedVaultKey:wrapped,biometric:null,vaultInstanceId:b64url(randomBytes(24)),ownerIdHash:state.accessOwnerHash||null,deviceAuthorizedAt:new Date().toISOString(),createdAt:new Date().toISOString()};
+  state.vaultKey=vaultKey;state.vault={localOnly:state.localOnly,profile:{name:'',role:'Medicina General',license:'',university:'',address:'',phone:'',email:'',signature:null},patients:[],recipes:[],settings:{theme:'midnightGold',logoStyle:'monogram',lockTimeout:5,profileDataVersion:26},signing:{privateJwk,publicJwk,keyFingerprint:fingerprint}};
   await installVault();if(navigator.storage?.persist)try{await navigator.storage.persist()}catch{}
 }
 async function wrapVaultKeyForPin(vaultKey,pin){const raw=await crypto.subtle.exportKey('raw',vaultKey),salt=randomBytes(16),pinKey=await derivePinKey(pin,salt),wrapped=await encryptRaw(pinKey,new Uint8Array(raw));return {salt:b64(salt),wrappedVaultKey:wrapped}}
@@ -114,6 +118,7 @@ async function prepareEncryptedDocuments(){
 }
 function privateVaultPayload(){return {format:'rx-vault-private-payload-v1',profile:state.vault.profile||{},signing:state.vault.signing||{},settings:state.vault.settings||{},manualFolioLedger:state.vault.manualFolioLedger||[],manualPrintLog:state.vault.manualPrintLog||[],createdAt:new Date().toISOString()}}
 async function syncVaultSecret(){
+  if(state.localOnly)return;
   const recovery=state.vault?.settings?.recovery;if(!recovery?.enabled||!state.cloudUser||!window.RxSecureSync)return;
   const currentKeyId=await window.RxSecureSync.keyId(state.vaultKey);if(recovery.keyId!==currentKeyId)throw new Error('La llave local no coincide con la recuperación activa. Recupera la bóveda antes de sincronizar datos privados.');
   let remoteEnvelope;
@@ -129,6 +134,7 @@ async function syncVaultSecret(){
   const secret=await window.RxSecureSync.encryptSecretBundle(state.vaultKey,privateVaultPayload(),state.cloudUser.id);await window.RxCloud.uploadVaultSecret(secret);
 }
 async function enableCloudRecovery(){
+  if(state.localOnly)throw Error('Espacio independiente sin nube.');
   const user=await validateCloudAccess();if(!user)throw new Error('Conecta primero tu cuenta autorizada de Supabase.');if(!navigator.onLine)throw new Error('Necesitas conexión para configurar recuperación.');
   const code=window.RxSecureSync.generateRecoveryCode(),envelope=await window.RxSecureSync.createRecoveryEnvelope(state.vaultKey,code,user.id),secret=await window.RxSecureSync.encryptSecretBundle(state.vaultKey,privateVaultPayload(),user.id);
   await window.RxCloud.saveRecoveryEnvelope(envelope);await window.RxCloud.uploadVaultSecret(secret);state.vault.settings.recovery={enabled:true,keyId:envelope.keyId,updatedAt:new Date().toISOString()};await saveVault();visibleRecoveryCode=code;renderRecoveryState();$('#recoveryCodeValue').textContent=code;$('#recoverySavedCheck').checked=false;$('#closeRecoveryCodeBtn').disabled=true;$('#recoveryCodeDialog').showModal();
@@ -136,17 +142,30 @@ async function enableCloudRecovery(){
 async function recoverCloudVault(e){
   e.preventDefault();const email=$('#recoveryEmail').value.trim(),password=$('#recoveryPassword').value,code=$('#recoveryCode').value,newPin=$('#recoveryNewPin').value,confirmPin=$('#recoveryNewPin2').value;
   const signed=$('#recoveryLogin').hidden;
-  if(state.meta||!state.accessGranted)return;
+  if(state.localOnly||state.meta||!state.accessGranted||state.installing)return;
   if((!signed&&(!email||!password))||!code)return setStatus($('#recoverySetupStatus'),'Completa correo, contraseña y código de recuperación.');if(newPin.length<8)return setStatus($('#recoverySetupStatus'),'El nuevo PIN debe tener al menos 8 caracteres.');if(newPin!==confirmPin)return setStatus($('#recoverySetupStatus'),'Los PIN nuevos no coinciden.');
+  state.installing=true;
   setStatus($('#recoverySetupStatus'),'Validando cuenta y recuperando la llave cifrada…');
   try{
     if(!signed)await window.RxCloud.signIn(email,password);
-    const user=await validateCloudAccess(),envelope=await window.RxCloud.loadRecoveryEnvelope(),vaultKey=await window.RxSecureSync.unwrapRecoveryEnvelope(envelope,code,user.id),secretEnvelope=await window.RxCloud.downloadVaultSecret(),secret=await window.RxSecureSync.decryptSecretBundle(vaultKey,secretEnvelope,user.id),pinBox=await wrapVaultKeyForPin(vaultKey,newPin);
+    const user=await validateCloudAccess(),envelope=await window.RxCloud.loadRecoveryEnvelope();
+    const key=await window.RxSecureSync.unwrapRecoveryEnvelope(envelope,code,user.id);
+    await restoreOriginal(user,envelope,key,newPin);
+  }catch(err){setStatus($('#recoverySetupStatus'),err.name==='OperationError'?'No se pudo verificar el código. Revisa el original o usa tu respaldo.':err.message)}
+  finally{state.installing=false}
+}
+async function restoreOriginal(user,envelope,vaultKey,newPin){
+    if(state.localOnly||state.meta||!state.accessGranted||await window.RxSecureSync.keyId(vaultKey)!==envelope.keyId)throw Error('La llave no coincide con la bóveda original.');
+    const secretEnvelope=await window.RxCloud.downloadVaultSecret(),secret=await window.RxSecureSync.decryptSecretBundle(vaultKey,secretEnvelope,user.id),pinBox=await wrapVaultKeyForPin(vaultKey,newPin);
     if(secret?.format!=='rx-vault-private-payload-v1'||!secret?.signing?.privateJwk)throw new Error('El respaldo privado no contiene la identidad de firma.');
 
     state.meta={id:'setup',version:4,...pinBox,biometric:null,vaultInstanceId:b64url(randomBytes(24)),ownerIdHash:state.accessOwnerHash,deviceAuthorizedAt:new Date().toISOString(),createdAt:new Date().toISOString(),recoveredAt:new Date().toISOString()};state.vaultKey=vaultKey;state.vault={profile:secret.profile||{},patients:[],recipes:[],manualFolioLedger:secret.manualFolioLedger||[],manualPrintLog:secret.manualPrintLog||[],settings:{...(secret.settings||{}),recovery:{enabled:true,keyId:envelope.keyId,updatedAt:envelope.createdAt||new Date().toISOString()}},signing:secret.signing};
-    await installVault();$('#recoveryPassword').value=$('#recoveryCode').value=$('#recoveryNewPin').value=$('#recoveryNewPin2').value='';await afterUnlock();toast('Bóveda e identidad recuperadas; sincronización en curso');
-  }catch(err){setStatus($('#recoverySetupStatus'),err.message||'No se pudo recuperar la bóveda. No se modificaron datos locales.')}
+    await installVault();
+    state.hasOriginal=true;
+    resetSetupForms();
+    updateSpaceUI();
+    await afterUnlock();
+    toast('Bóveda recuperada. Revisa el estado de sincronización.');
 }
 async function unlockWithPin(pin){const pinKey=await derivePinKey(pin,unb64(state.meta.salt));const raw=await decryptRaw(pinKey,state.meta.wrappedVaultKey),key=await crypto.subtle.importKey('raw',raw,{name:'AES-GCM'},true,['encrypt','decrypt']);const vault=await loadVault(key);state.vaultKey=key;state.vault=vault;}
 function equalBytes(a,b){if(a.byteLength!==b.byteLength)return false;let diff=0;for(let i=0;i<a.byteLength;i++)diff|=a[i]^b[i];return diff===0}
@@ -286,6 +305,121 @@ function scheduleAccessCheck(){
   clearTimeout(state.accessCheckTimer);if(!state.vault||!state.cloudUser)return;
   state.accessCheckTimer=setTimeout(async()=>{if(!state.vault)return;if(navigator.onLine){try{await validateCloudAccess()}catch(err){if(err?.status===403)return deauthorizeCurrentDevice('La sesión de este dispositivo fue revocada. Inicia sesión nuevamente para autorizarlo.')}}scheduleAccessCheck()},60000);
 }
+// Never swap the database under a running editor or a queued sync.
+// A space switch restarts the document; only the destination is stored.
+const LOCAL_DB='medivorixIndependentV1', SPACE='medivorix.space';
+function switchSpace(local){
+  if(state.installing)return;
+  if(state.vault){
+    if(!confirm('¿Bloquear este espacio y cambiar al otro? Guarda tus cambios antes de continuar. Los dos historiales seguirán separados.'))return;
+    lock();
+  }
+  sessionStorage.setItem(SPACE,local?'local':'original');
+  location.reload();
+}
+async function chooseSpace(){
+  const main=await openDb(),local=await openDb(LOCAL_DB);
+  const [original,separate]=await Promise.all([dbGet('meta','setup',main),dbGet('meta','setup',local)]);
+  if(original?.localOnly||(separate&&(!separate.localOnly||!separate.ownerIdHash)))throw Error('Comprueba los respaldos: los espacios no coinciden.');
+  state.hasOriginal=!!original;
+  state.hasLocal=!!separate;
+  const desired=sessionStorage.getItem(SPACE);
+  state.localOnly=!!separate&&(desired==='local'||(!original&&desired!=='original'));
+  if(state.localOnly){
+    main.close();
+    window.RxCloud.isolate();
+    state.db=local;state.meta=separate;
+  }else{
+    local.close();
+    state.db=main;state.meta=original;
+  }
+  updateSpaceUI();
+}
+function updateSpaceUI(){
+  const local=state.localOnly;
+  document.body.classList.toggle('local-space',local);
+  for(const el of $$('.local-info'))el.hidden=!local;
+  $('#backLocal').hidden=local||!state.hasLocal;
+  $('#switchLocked').hidden=!state.hasLocal;
+  const destination=local?(state.hasOriginal?'Abrir bóveda original':'Recuperar bóveda original'):'Abrir espacio local';
+  for(const el of $$('#switchLocked,[data-switch]'))el.textContent=destination;
+  $('#unlockView .brand-lockup p').textContent=local?'Espacio local · sin nube':state.hasLocal?'Bóveda original':'Bóveda bloqueada';
+}
+function resetSetupForms(){
+  for(const id of ['setupForm','recoverySetup','localSetup','backupAccess'])$('#'+id).reset();
+}
+async function startLocal(pin,backup){
+  if(!state.recoveryPending||state.meta||!state.accessGranted||!state.accessOwnerHash||state.localOnly||state.hasLocal)throw Error('No se puede crear otro espacio aquí.');
+  const primary=state.db;
+  const separate=await openDb(LOCAL_DB);
+  state.db=separate;state.localOnly=true;
+  try{
+    if(backup){
+      state.meta={id:'setup',version:4,localOnly:true,...await wrapVaultKeyForPin(backup.key,pin),biometric:null,vaultInstanceId:b64url(randomBytes(24)),ownerIdHash:state.accessOwnerHash,createdAt:new Date().toISOString()};
+      state.vaultKey=backup.key;state.vault=backup.vault;
+      await installVault();
+    }else await createFreshVault(pin);
+  }catch(err){
+    separate.close();state.db=primary;state.localOnly=false;
+    state.meta=null;state.vault=null;state.vaultKey=null;
+    throw err;
+  }
+  primary.close();window.RxCloud.isolate();state.cloudUser=null;state.accessSessionId=null;
+  state.hasLocal=true;state.recoveryPending=false;
+  sessionStorage.setItem(SPACE,'local');
+  resetSetupForms();updateSpaceUI();await afterUnlock();
+}
+async function openBackupAccess(){
+  const file=$('#backupFile').files[0],pin=$('#backupPin').value;
+  if(!file||!pin)throw Error('Elige el archivo y escribe su PIN.');
+  const obj=JSON.parse(await file.text()),local=obj.format==='medivorix-local-v1';
+  if((!local&&obj.format!=='rx-offline-v2-backup')||!obj.meta?.salt||!obj.payload?.data||!!obj.meta.localOnly!==local)throw Error('No es un respaldo de Medivorix.');
+  if(obj.meta.ownerIdHash&&obj.meta.ownerIdHash!==state.accessOwnerHash)throw Error('El archivo corresponde a otra cuenta.');
+  let key,vault;
+  try{
+    const pinKey=await derivePinKey(pin,unb64(obj.meta.salt));
+    const raw=await decryptRaw(pinKey,obj.meta.wrappedVaultKey);
+    key=await crypto.subtle.importKey('raw',raw,{name:'AES-GCM'},true,['encrypt','decrypt']);
+    vault=JSON.parse(dec.decode(await decryptRaw(key,obj.payload)));
+  }catch{throw Error('PIN incorrecto o archivo dañado. No se modificó ninguna bóveda.')}
+  if(!vault?.signing?.privateJwk||!!vault.localOnly!==local||!Array.isArray(vault.patients)||!Array.isArray(vault.recipes))throw Error('El contenido del respaldo no corresponde a este espacio.');
+  if(local)return startLocal(pin,{key,vault});
+  const user=await validateCloudAccess(),envelope=await window.RxCloud.loadRecoveryEnvelope();
+  await restoreOriginal(user,envelope,key,pin);
+}
+function bindSpaces(){
+  $('#backLocal').onclick=()=>switchSpace(true);
+  for(const el of $$('#switchLocked,[data-switch]'))el.onclick=()=>switchSpace(!state.localOnly);
+  $('#deferRecovery').onclick=()=>{
+    if(state.installing)return;
+    if(state.hasLocal)return switchSpace(true);
+    const form=$('#localSetup'),show=form.hidden;
+    resetSetupForms();$('#fileRecovery').open=false;
+    form.hidden=!show;$('#existingVault').hidden=show;$('#fileRecovery').hidden=show;
+    $('#deferRecovery').textContent=show?'Volver a recuperación':'Usar ahora y recuperar después';
+    $('#deferRecovery').setAttribute('aria-expanded',String(show));
+    $('#setupView h2').textContent=show?'Trabaja en este equipo':'Recupera tu bóveda';
+    $('#setupView .muted').textContent=show?'Podrás recuperar el historial anterior desde Inicio o al desbloquear.':'Usa tu código de recuperación o elige otra opción.';
+    setStatus($('#deferStatus'),'');
+    if(show)$('#localPin').focus();
+  };
+  for(const form of $$('#localSetup,#backupAccess'))form.onsubmit=async e=>{
+    e.preventDefault();
+    if(state.installing||state.meta||!state.accessGranted||!state.recoveryPending)return;
+    state.installing=true;
+    const button=form.querySelector('button');
+    button.disabled=true;setStatus($('#deferStatus'),'Comprobando el acceso…');
+    try{
+      if(form.id==='localSetup'){
+        const pin=$('#localPin').value;
+        if(pin.length<8||pin!==$('#localAgain').value)throw Error('Usa al menos 8 caracteres y confirma el mismo PIN.');
+        await validateCloudAccess();
+        await startLocal(pin);
+      }else await openBackupAccess();
+    }catch(err){setStatus($('#deferStatus'),err instanceof SyntaxError?'El archivo no es válido.':err.message)}
+    finally{state.installing=false;button.disabled=false;$('#backupPin').value=''}
+  };
+}
 async function resolveInitialAccess(){
   state.testAccess=(location.protocol==='http:'&&!window.ClinovyraRuntime?.nativeOrigin()&&['localhost','127.0.0.1'].includes(location.hostname)&&new URLSearchParams(location.search).get('e2e')==='1');
   if(state.testAccess){state.accessGranted=true;state.accessRole='test';state.accessOwnerHash='local-e2e';return showAuth(state.meta?'unlock':'setup')}
@@ -301,6 +435,9 @@ async function showAuthorizedDevice(){
   $('#recoveryLogin').hidden=true;
   $('#recoveryEmail').disabled=$('#recoveryPassword').disabled=true;
   if(existing){
+    state.recoveryPending=true;
+    $('#deferPanel').hidden=false;
+    if(state.hasLocal)$('#deferRecovery').textContent='Volver a mi espacio local';
     $('#setupView h2').textContent='Recupera tu bóveda';
     $('#setupView .muted').textContent='Usa el código de recuperación guardado en tu otro dispositivo. El PIN nuevo solo se usará aquí.';
     $('#recoverySetup').classList.remove('hidden');
@@ -328,10 +465,16 @@ async function migrateProfileDefaults(){
   if(changed)await saveVault();
 }
 async function initCloudState(){
+  if(state.localOnly)return updateCloudUI();
   if(!window.RxCloud){state.cloudReady=false;return}
   try{const r=await window.RxCloud.init();state.cloudReady=!!r.configured;state.cloudUser=r.user||null;updateCloudUI()}catch(err){console.warn(err);state.cloudReady=false;updateCloudUI(err.message)}
 }
 function updateCloudUI(message=''){
+  if(state.localOnly){
+    $('#offlineBadge').textContent='● Solo local';
+    $('#navUserLabel').textContent='Espacio local · sin nube';
+    return;
+  }
   const configured=!!window.RxCloud?.configured?.();
   const signed=!!state.cloudUser;
   const cloudLabel=state.cloudSyncState==='synced'?'Nube al día':state.cloudSyncState==='error'?'Nube pendiente':'Sincronizando…';
@@ -376,7 +519,7 @@ function runCloudSync({quiet=false}={}){
   });
 }
 async function performCloudSync({quiet=false}={}){
-  if(!state.vault||!window.RxCloud?.configured?.())return false;
+  if(state.localOnly||!state.vault||!window.RxCloud?.configured?.())return false;
   try{
     state.cloudSyncState='pending';state.cloudSyncError='';updateCloudUI();
     const u=await window.RxCloud.user();state.cloudUser=u;updateCloudUI();
@@ -408,7 +551,7 @@ async function performCloudSync({quiet=false}={}){
   }
 }
 function queueCloudSync(){
-  if(!state.vault)return;
+  if(state.localOnly||!state.vault)return;
   state.cloudRevision=(state.cloudRevision||0)+1;
   clearTimeout(state.cloudSyncTimer);
   state.cloudSyncState='pending';state.cloudSyncError='';updateCloudUI();
@@ -422,15 +565,15 @@ async function afterUnlock(){
   if(!state.accessGranted&&!state.meta?.ownerIdHash&&!state.testAccess){state.vault=null;state.vaultKey=null;return showAuth('access')}
   state.accessGranted=true;state.accessOwnerHash=state.meta?.ownerIdHash||state.accessOwnerHash;
   applyTheme(state.vault.settings.theme);
-  await window.RxCloud.unlockSession(state.vaultKey);
+  if(!state.localOnly)await window.RxCloud.unlockSession(state.vaultKey);
   if(!state.vault)return;
   if(![5,15,30].includes(state.vault.settings.lockTimeout))state.vault.settings.lockTimeout=5;
   await migrateProfileDefaults();
   await prepareEncryptedDocuments();
   if(!state.vault)return;
   showAuth('main');
-  window.RxEMR?.init?.(state.vault,{save:saveVault,queueSync:queueCloudSync,toast,encryptDocument:(bytes,meta)=>window.RxSecureSync.encryptDocument(state.vaultKey,bytes,meta),decryptDocument:(box,meta)=>window.RxSecureSync.decryptDocument(state.vaultKey,box,meta),cloud:()=>window.RxCloud,openPatient:()=>openPatientDialog(),navigateRaw:navigate,openRxForPatient:id=>{$('#rxPatientSearch').value='';navigate('rx');selectRxPatient(id)},openRecipe:id=>{navigate('history');openRecipe(id);}});
-  window.RxQuickNote?.init?.({getToken:()=>window.RxCloud?.accessToken?.(),toast});
+  window.RxEMR?.init?.(state.vault,{save:saveVault,queueSync:queueCloudSync,toast,encryptDocument:(bytes,meta)=>window.RxSecureSync.encryptDocument(state.vaultKey,bytes,meta),decryptDocument:(box,meta)=>window.RxSecureSync.decryptDocument(state.vaultKey,box,meta),cloud:()=>state.localOnly?null:window.RxCloud,openPatient:()=>openPatientDialog(),navigateRaw:navigate,openRxForPatient:id=>{$('#rxPatientSearch').value='';navigate('rx');selectRxPatient(id)},openRecipe:id=>{navigate('history');openRecipe(id);}});
+  window.RxQuickNote?.init?.({getToken:()=>state.localOnly?null:window.RxCloud?.accessToken?.(),toast});
   renderAll();
   navigate('home');
   scheduleLock();
@@ -488,7 +631,7 @@ function bindDockSwipe(){
   };
   dock.addEventListener('pointerup',finish);dock.addEventListener('pointercancel',finish);
 }
-function navigate(name){if(!state.vault)return;closeNavigation();state.screen=name;$$('.screen').forEach(s=>s.classList.toggle('active',s.id===`screen-${name}`));$$('#primaryNav button[data-nav]').forEach(b=>b.classList.toggle('active',b.dataset.nav===name));updateDock(name);const titles={home:'Inicio',patients:'Pacientes',emr:'Expediente clínico',encounter:'Consulta',quicknote:'Nota con IA',rx:'Nueva receta',history:'Recetas',settings:'Ajustes'};$('#topSubtitle').textContent=titles[name]||'';if(name==='patients')renderPatients();if(name==='history')renderHistory();if(name==='emr'){const record=$('#patientRecord');record?.classList.add('hidden');$('#screen-emr')?.classList.remove('record-open');window.RxEMR?.renderDashboard?.()}if(name==='rx')renderRxPatientOptions();if(name==='settings'){renderSettings();refreshSessions()}window.scrollTo({top:0,behavior:'smooth'});}
+function navigate(name){if(!state.vault)return;closeNavigation();state.screen=name;$$('.screen').forEach(s=>s.classList.toggle('active',s.id===`screen-${name}`));$$('#primaryNav button[data-nav]').forEach(b=>b.classList.toggle('active',b.dataset.nav===name));updateDock(name);const titles={home:'Inicio',patients:'Pacientes',emr:'Expediente clínico',encounter:'Consulta',quicknote:'Nota con IA',rx:'Nueva receta',history:'Recetas',settings:'Ajustes'};$('#topSubtitle').textContent=titles[name]||'';if(name==='patients')renderPatients();if(name==='history')renderHistory();if(name==='emr'){const record=$('#patientRecord');record?.classList.add('hidden');$('#screen-emr')?.classList.remove('record-open');window.RxEMR?.renderDashboard?.()}if(name==='rx')renderRxPatientOptions();if(name==='settings'){renderSettings();if(!state.localOnly)refreshSessions()}window.scrollTo({top:0,behavior:'smooth'});}
 function renderAll(){const commercial=window.ClinovyraPolicy?.isCommercial?.()||false;$('#manualTemplateBtn')?.classList.toggle('hidden',commercial);$('#directRxHomeBtn')?.classList.toggle('hidden',commercial);renderCounts();renderPatients();renderRxPatientOptions();renderHistory();renderSettings();renderThemeGrid();renderLogoGrid();window.RxEMR?.renderDashboard?.();if(!$('#medicationList').children.length)addMedication();$('#biometricUnlockBtn').classList.toggle('hidden',!state.meta?.biometric||nativeBiometricUnsupported());}
 function renderCounts(){$('#patientCount').textContent=state.vault.patients.filter(p=>!p.archived).length;$('#recipeCount').textContent=state.vault.recipes.length;window.RxEMR?.renderDashboard?.()}
 function patientSubtitle(p){const age=ageYears(p.dob);const dobTxt=p.dob?displayDob(p.dob):'F.N. no disponible';const sx=sexCode(p.sex)||'—';return `${dobTxt} · ${age===null?'Edad no disponible':age+' años'} · ${sx}`}
@@ -518,7 +661,7 @@ function addMedication(data={}){const id=++state.medSeq,wrap=document.createElem
 function renumberMeds(){$$('#medicationList .med-card').forEach((x,i)=>x.querySelector('.med-number').textContent=i+1)}
 function collectMeds(){return $$('#medicationList .med-card').map(c=>({name:c.querySelector('.m-name').value.trim(),brand:c.querySelector('.m-brand').value.trim(),strength:c.querySelector('.m-strength').value.trim(),dose:c.querySelector('.m-dose').value.trim(),route:c.querySelector('.m-route').value,frequency:c.querySelector('.m-frequency').value.trim(),duration:c.querySelector('.m-duration').value.trim(),instructions:c.querySelector('.m-instructions').value.trim()}))}
 function resetRx(){ $('#rxPatientSearch').value='';$('#rxPatient').value='';renderRxPatientOptions();$('#rxGeneral').value='';$('#rxWeight').value='';$('#medicationList').innerHTML='';state.medSeq=0;addMedication();state.rxPad.clear();$('input[name="signatureMode"][value="profile"]').checked=true;$('#freshSignatureWrap').classList.add('hidden');updateSelectedPatient();setStatus($('#rxMsg'),'');}
-function recipeId(){const d=new Date(),yy=String(d.getFullYear()).slice(2),mm=String(d.getMonth()+1).padStart(2,'0'),dd=String(d.getDate()).padStart(2,'0'),alphabet='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';let r='';const bytes=randomBytes(6);for(const b of bytes)r+=alphabet[b%alphabet.length];return `RX-${yy}${mm}${dd}-${r}`}
+function recipeId(){const d=new Date(),yy=String(d.getFullYear()).slice(2),mm=String(d.getMonth()+1).padStart(2,'0'),dd=String(d.getDate()).padStart(2,'0'),alphabet='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';let r='';const bytes=randomBytes(6);for(const b of bytes)r+=alphabet[b%alphabet.length];return `${state.localOnly?'RXL':'RX'}-${yy}${mm}${dd}-${r}`}
 async function signatureImageHash(dataUrl){return b64url(await sha256Bytes(dataUrl||''))}
 function canonicalPayload(recipe){return {v:1,id:recipe.id,issuedAt:recipe.issuedAt,doctor:recipe.doctor,patient:recipe.patient,medications:recipe.medications,general:recipe.general||'',signatureImageSha256:recipe.signatureImageSha256,design:recipe.design}}
 function validatePrescriptionContext(patientId){
@@ -614,7 +757,7 @@ function manualLogoMarkup(style='monogram'){
 }
 function manualPrintTheme(){const id=state.vault?.settings?.manualPrintTheme||'burgundyGold';return manualPrintThemes.find(t=>t.id===id)||manualPrintThemes[0]}
 function manualKnownFolios(){const s=new Set(state.vault?.manualFolioLedger||[]);for(const batch of (state.vault?.manualPrintLog||[])){for(const f of (batch?.folios||[]))if(f)s.add(String(f));}for(const f of (state.manualPrintFolios||[]))if(f)s.add(String(f));return s}
-function manualFolio(exclude=new Set()){for(let attempt=0;attempt<30;attempt++){const r=crypto.randomUUID().replace(/-/g,'').toUpperCase();const f=`RM-${r.slice(0,8)}-${r.slice(8,16)}-${r.slice(16,24)}-${r.slice(24,32)}`;if(!exclude.has(f))return f;}throw new Error('No se pudo generar un folio único. Intenta nuevamente.')}
+function manualFolio(exclude=new Set()){for(let attempt=0;attempt<30;attempt++){const r=crypto.randomUUID().replace(/-/g,'').toUpperCase();const f=`${state.localOnly?'RML':'RM'}-${r.slice(0,8)}-${r.slice(8,16)}-${r.slice(16,24)}-${r.slice(24,32)}`;if(!exclude.has(f))return f;}throw new Error('No se pudo generar un folio único. Intenta nuevamente.')}
 function clampManualCount(v){const n=Math.floor(Number(v)||2);return Math.min(100,Math.max(1,n))}
 function generateManualFolios(count=state.manualPrintCount||2){count=clampManualCount(count);state.manualPrintCount=count;const used=manualKnownFolios(),out=[];while(out.length<count){const f=manualFolio(used);used.add(f);out.push(f)}state.manualPrintFolios=out;return out}
 function renderManualStyleGrid(){const g=$('#manualStyleGrid');if(!g)return;const current=state.vault?.settings?.manualPrintTheme||'burgundyGold';g.innerHTML=manualPrintThemes.map(t=>`<button type="button" class="manual-style-card ${current===t.id?'active':''}" data-manual-theme="${t.id}"><span class="manual-style-swatch" style="--ms1:${t.primary};--ms2:${t.secondary};--mss:${t.soft}"></span><strong>${esc(t.name)}</strong></button>`).join('');g.querySelectorAll('[data-manual-theme]').forEach(b=>b.addEventListener('click',async()=>{state.vault.settings.manualPrintTheme=b.dataset.manualTheme;await saveVault();renderManualStyleGrid();renderManualPreview();}));}
@@ -723,10 +866,10 @@ function renderSettings(){const p=state.vault.profile,bio=state.meta.biometric,p
 async function saveProfile(e){e.preventDefault();Object.assign(state.vault.profile,{name:$('#profileName').value.trim(),role:$('#profileRole').value.trim(),license:$('#profileLicense').value.trim(),university:$('#profileUniversity').value.trim(),facilityType:$('#profileFacilityType').value.trim(),facilityName:$('#profileFacilityName').value.trim(),address:$('#profileAddress').value.trim(),phone:$('#profilePhone').value.trim(),email:$('#profileEmail').value.trim()});await saveVault();queueCloudSync();toast('Perfil médico guardado')}
 async function saveProfileSignature(){const data=state.profilePad.data();if(!data)return toast('Dibuja primero tu firma.');state.vault.profile.signature=data;await saveVault();queueCloudSync();toast('Firma guardada localmente')}
 async function updateStorageStatus(){const el=$('#storageStatus');try{const e=await navigator.storage?.estimate?.();const persistent=await navigator.storage?.persisted?.();if(e){const used=(e.usage/1024/1024).toFixed(1),quota=(e.quota/1024/1024).toFixed(0);el.textContent=`Uso aproximado: ${used} MB de ${quota} MB. Persistencia del navegador: ${persistent?'sí':'no/indeterminada'}.`}else el.textContent='IndexedDB cifrado en este navegador. Exporta respaldos periódicos.';}catch{el.textContent='IndexedDB cifrado en este navegador. Exporta respaldos periódicos.'}}
-async function exportBackup(){const payload=await dbGet('vault','payload'),meta=JSON.parse(JSON.stringify(state.meta));meta.biometric=null;const backup={format:'rx-offline-v2-backup',createdAt:new Date().toISOString(),meta,payload};const blob=new Blob([JSON.stringify(backup,null,2)],{type:'application/json'}),a=document.createElement('a'),url=URL.createObjectURL(blob);a.href=url;a.download=`rx-offline-backup-${new Date().toISOString().slice(0,10)}.json`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);toast('Respaldo cifrado exportado')}
+async function exportBackup(){const payload=await dbGet('vault','payload'),meta=JSON.parse(JSON.stringify(state.meta));meta.biometric=null;const backup={format:state.localOnly?'medivorix-local-v1':'rx-offline-v2-backup',createdAt:new Date().toISOString(),meta,payload};const blob=new Blob([JSON.stringify(backup,null,2)],{type:'application/json'}),a=document.createElement('a'),url=URL.createObjectURL(blob);a.href=url;a.download=`${state.localOnly?'medivorix-local':'rx-offline-backup'}-${new Date().toISOString().slice(0,10)}.json`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);toast('Respaldo cifrado exportado')}
 async function importBackup(file){
   const obj=JSON.parse(await file.text());
-  if(obj.format!=='rx-offline-v2-backup'||!obj.meta?.salt||!obj.meta?.wrappedVaultKey?.iv||!obj.meta?.wrappedVaultKey?.data||!obj.payload?.iv||!obj.payload?.data)throw new Error('Archivo de respaldo no válido.');
+  if(obj.format!==(state.localOnly?'medivorix-local-v1':'rx-offline-v2-backup')||!!obj.meta?.localOnly!==state.localOnly||!obj.meta?.salt||!obj.meta?.wrappedVaultKey?.iv||!obj.meta?.wrappedVaultKey?.data||!obj.payload?.iv||!obj.payload?.data)throw new Error('Archivo de respaldo no válido.');
   const owner=state.meta?.ownerIdHash||state.accessOwnerHash;
   if(obj.meta.ownerIdHash&&owner&&obj.meta.ownerIdHash!==owner)throw new Error('Este respaldo pertenece a otra cuenta. No se importó.');
   const pin=prompt('Escribe el PIN o contraseña del respaldo para comprobarlo antes de reemplazar esta bóveda:');
@@ -738,7 +881,8 @@ async function importBackup(file){
     vaultKey=await crypto.subtle.importKey('raw',raw,{name:'AES-GCM'},true,['encrypt','decrypt']);
     restored=JSON.parse(dec.decode(await decryptRaw(vaultKey,obj.payload)));
   }catch{throw new Error('El PIN del respaldo es incorrecto o el archivo está dañado. No se modificó la bóveda actual.');}
-  if(!restored?.signing?.privateJwk||!Array.isArray(restored.patients)||!Array.isArray(restored.recipes))throw new Error('El respaldo no contiene una bóveda válida. No se modificó la bóveda actual.');
+  if(!!restored?.localOnly!==state.localOnly||!restored?.signing?.privateJwk||!Array.isArray(restored.patients)||!Array.isArray(restored.recipes))throw new Error('El respaldo no contiene una bóveda válida. No se modificó la bóveda actual.');
+  if(state.vaultKey&&await window.RxSecureSync.keyId(state.vaultKey)!==await window.RxSecureSync.keyId(vaultKey))throw Error('El respaldo pertenece a otra bóveda. No se sustituyeron datos.');
   if(!confirm('Respaldo verificado. Esto reemplazará la bóveda local de este dispositivo. ¿Continuar?'))return;
   // An older backup must not roll back the irreversible manual folio register.
   restored.manualFolioLedger=Array.from(new Set([...(restored.manualFolioLedger||[]),...(restored.manualPrintLog||[]).flatMap(b=>b.folios||[]),...(state.vault?.manualFolioLedger||[]),...(state.vault?.manualPrintLog||[]).flatMap(b=>b.folios||[])]));
@@ -752,6 +896,7 @@ async function importBackup(file){
   alert('Respaldo importado. La app se reiniciará; desbloquéala con el PIN del respaldo.');location.reload();
 }
 function bindEvents(){
+  bindSpaces();
   $('#accessForm')?.addEventListener('submit',submitAccess);$('#menuBtn')?.addEventListener('click',toggleNavigation);$('#dockMoreBtn')?.addEventListener('click',toggleNavigation);bindDockSwipe();$('#navBackdrop')?.addEventListener('click',closeNavigation);document.addEventListener('keydown',e=>{if(e.key==='Escape')closeNavigation()});
   $('#setupForm').addEventListener('submit',async e=>{e.preventDefault();const p=$('#setupPin').value,p2=$('#setupPin2').value;if(p.length<8)return toast('Usa al menos 8 caracteres.');if(p!==p2)return toast('Los PIN no coinciden.');try{await setupVault(p);$('#setupPin').value=$('#setupPin2').value='';await afterUnlock();toast('Bóveda creada')}catch(err){toast('No se pudo crear: '+err.message)}});
   $('#showRecoverySetupBtn')?.addEventListener('click',()=>$('#recoverySetup').classList.toggle('hidden'));$('#recoverySetup')?.addEventListener('submit',recoverCloudVault);
@@ -794,7 +939,7 @@ async function init(){
   if(!window.crypto?.subtle||!window.indexedDB){alert('Este navegador no ofrece las APIs criptográficas/almacenamiento necesarias. Usa Safari/Chrome moderno mediante HTTPS.');return;}
   initPlatformUi();
   $('#iosHelp').hidden=!document.documentElement.classList.contains('ios-device')||document.documentElement.classList.contains('ios-pwa');
-  applyTheme('midnightGold');state.db=await openDb();state.meta=await dbGet('meta','setup');state.profilePad=new SignaturePad($('#profileSignatureCanvas'));state.rxPad=new SignaturePad($('#rxSignatureCanvas'));bindEvents();if(!window.ClinovyraRuntime?.nativeOrigin()&&'serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost'||location.hostname==='127.0.0.1'))navigator.serviceWorker.register('./sw.js').catch(()=>{});$('#biometricUnlockBtn').classList.toggle('hidden',!state.meta?.biometric||nativeBiometricUnsupported());await resolveInitialAccess();
+  applyTheme('midnightGold');await chooseSpace();state.profilePad=new SignaturePad($('#profileSignatureCanvas'));state.rxPad=new SignaturePad($('#rxSignatureCanvas'));bindEvents();if(!window.ClinovyraRuntime?.nativeOrigin()&&'serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost'||location.hostname==='127.0.0.1'))navigator.serviceWorker.register('./sw.js').catch(()=>{});$('#biometricUnlockBtn').classList.toggle('hidden',!state.meta?.biometric||nativeBiometricUnsupported());await resolveInitialAccess();
   window.addEventListener('online',()=>{updateCloudUI();if(state.vault&&state.cloudUser){queueCloudSync();scheduleAccessCheck()}});window.addEventListener('offline',()=>updateCloudUI());
 }
 init().catch(err=>{console.error(err);alert('Error al iniciar Rx Offline: '+err.message)});

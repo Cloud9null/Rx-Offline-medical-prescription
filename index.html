@@ -24,6 +24,7 @@
         <div class="access-kicker"><span>●</span> ACCESO RESTRINGIDO</div>
         <h2>Acceso a Medivorix</h2>
         <p class="muted">Usa tu cuenta privada para conectar este dispositivo. Después podrás desbloquearlo con tu PIN o biometría.</p>
+        <button id="backLocal" class="btn secondary full" type="button" hidden>Volver a mi espacio local</button>
         <form id="accessForm" class="stack">
           <label>Correo autorizado<input id="accessEmail" type="email" autocomplete="username" required></label>
           <label>Contraseña de la cuenta <small class="label-hint">La misma que usas para sincronización; no es el PIN de la bóveda.</small><input id="accessPassword" type="password" autocomplete="current-password" required></label>
@@ -55,6 +56,27 @@
         <div class="brand-lockup"><img class="brand-symbol" src="icons/medivorix.png" alt="" width="56" height="56"><div><h1>Medivorix</h1><p>Prescripción privada · local-first</p></div></div>
         <h2>Configura tu bóveda local</h2>
         <p class="muted">Los pacientes y recetas se cifran en este dispositivo. Crea un PIN de al menos 8 dígitos o una contraseña más larga.</p>
+        <div id="deferPanel" class="vault-choice" hidden>
+          <button id="deferRecovery" type="button" class="btn secondary full" aria-expanded="false" aria-controls="localSetup">Usar ahora y recuperar después</button>
+          <form id="localSetup" class="stack" hidden>
+            <strong>Espacio local independiente</strong>
+            <p>Empieza con una ficha médica vacía y una firma distinta. Los pacientes, notas y recetas nuevos solo se guardan aquí. No se subirán ni se mezclarán al recuperar tu bóveda original.</p>
+            <p>Guarda un respaldo en Ajustes antes de borrar datos de Safari o cambiar de equipo.</p>
+            <label>PIN local nuevo · mínimo 8 caracteres<input id="localPin" type="password" autocomplete="new-password" required minlength="8"></label>
+            <label>Repite el PIN local<input id="localAgain" type="password" autocomplete="new-password" required minlength="8"></label>
+            <button type="submit" class="btn primary">Crear espacio local cifrado</button>
+          </form>
+          <details id="fileRecovery">
+            <summary>Tengo un respaldo y su PIN</summary>
+            <form id="backupAccess" class="stack">
+              <p>Usaremos la llave del respaldo original para abrir la versión de la nube. No se importarán registros antiguos del archivo. Si es un respaldo del espacio local, se restaurará por separado en este equipo.</p>
+              <label>Respaldo cifrado (.json)<input id="backupFile" type="file" accept=".json,application/json" required></label>
+              <label>PIN del respaldo · también para abrir aquí<input id="backupPin" type="password" autocomplete="off" required></label>
+              <button type="submit" class="btn secondary">Comprobar y abrir</button>
+            </form>
+          </details>
+          <div id="deferStatus" role="status" class="inline-status"></div>
+        </div>
         <div id="newVault"><form id="setupForm" class="stack">
           <label>PIN o contraseña<input id="setupPin" type="password" autocomplete="new-password" required minlength="8" inputmode="numeric"></label>
           <label>Confirmar<input id="setupPin2" type="password" autocomplete="new-password" required minlength="8" inputmode="numeric"></label>
@@ -72,7 +94,7 @@
           <button class="btn primary" type="submit">Recuperar y sincronizar</button>
           <div id="recoverySetupStatus" class="inline-status" role="status"></div>
         </form>
-        <p class="micro">Sin el código de recuperación o un respaldo cifrado, nadie puede reconstruir una bóveda perdida.</p></div>
+        <p class="micro">¿Tienes acceso en otro equipo? En Ajustes → Recuperación entre dispositivos puedes generar otro código desde tu bóveda original.</p></div>
       </div>
     </section>
 
@@ -84,6 +106,7 @@
           <button class="btn primary" type="submit">Desbloquear</button>
           <button id="biometricUnlockBtn" class="btn secondary hidden" type="button">Usar Face ID / Touch ID</button>
         </form>
+        <button class="btn secondary full" id="switchLocked" type="button" hidden>Cambiar de espacio</button>
         <div id="unlockMsg" class="inline-status"></div>
       </div>
     </section>
@@ -96,6 +119,11 @@
 
       <main class="content">
         <section id="screen-home" class="screen active">
+          <div class="vault-choice local-info" hidden>
+            <strong>Solo en este dispositivo</strong>
+            <p>Tu bóveda original sigue separada. Para emitir recetas, completa tu perfil y firma local en Ajustes.</p>
+            <div class="row-actions wrap"><button class="btn secondary" type="button" data-nav="settings">Perfil y respaldo</button><button class="btn ghost" type="button" data-switch>Recuperar bóveda original</button></div>
+          </div>
           <div class="hero-panel">
             <div class="hero-copy"><span class="eyebrow">MEDIVORIX · CONSULTORIO PERSONAL</span><h2>Tu jornada clínica, en orden.</h2><p>Abre una consulta, consulta el expediente o prepara una receta. Tus borradores y el talonario manual siguen disponibles sin conexión en este dispositivo.</p><div class="hero-private"><span aria-hidden="true">◈</span> Bóveda cifrada en este dispositivo</div></div>
             <div class="hero-actions"><button id="newEncounterHomeBtn" class="btn primary hero-cta" type="button">＋ Nueva consulta</button><button id="directRxHomeBtn" class="btn secondary hero-cta" type="button">℞ Receta directa</button><button id="quickNoteHomeBtn" class="btn secondary hero-cta" type="button">✦ Nota con IA</button></div>
@@ -227,6 +255,11 @@
             </form>
           </div>
 
+          <div class="vault-choice local-info" hidden>
+            <strong>Espacio local · sin sincronización</strong>
+            <p>Los datos y la firma de aquí no se combinan con los de la nube. Al cambiar de espacio conservas este historial bajo su propio PIN.</p>
+            <button class="btn secondary full" type="button" data-switch>Recuperar bóveda original</button>
+          </div>
           <div class="premium-card cloud-card">
             <div class="card-title"><span>☁</span><h3>Cuenta privada y sincronización</h3></div>
             <div class="owner-access-banner"><span>✓</span><div><strong>Dispositivo autorizado</strong><small id="ownerAccessStatus">Cuenta del propietario verificada</small></div></div>

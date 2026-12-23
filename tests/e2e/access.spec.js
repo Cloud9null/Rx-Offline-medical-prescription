@@ -35,9 +35,31 @@ test('private mobile recovery, sealed session and offline PIN',async({page,conte
   expect(calls).toContain('PUT /auth/v1/user');await expect(page.locator('#mainView')).toBeHidden();
   await page.fill('#accessPassword','synthetic-password-test');await page.click('#accessForm button');
   await expect(page.locator('#recoveryCode')).toBeVisible();await expect(page.locator('#newVault')).toBeHidden();
+  await page.click('#deferRecovery');
+  await page.fill('#localPin','local-synthetic-pin');await page.fill('#localAgain','local-synthetic-pin');
+  await page.click('#localSetup button');
+  await expect(page.locator('#mainView')).toBeVisible();
+  await expect(page.locator('#offlineBadge')).toContainText('Solo local');
+  const before=calls.length;
+  await page.click('#screen-home .home-task[data-nav="patients"]');await page.click('#newPatientBtn');
+  await page.fill('#patientName','Paciente independiente');await page.fill('#patientDob','1990-02-10');
+  await page.locator('#patientForm').getByRole('button',{name:'Guardar paciente'}).click();
+  await expect(page.locator('#patientCount')).toHaveText('1');
+  await page.evaluate(()=>document.querySelector('#primaryNav [data-nav="settings"]').click());
+  await expect(page.locator('#cloudLoginBtn')).toBeHidden();
+  await expect(page.locator('#enableRecoveryBtn')).toBeHidden();
+  expect(await page.evaluate(()=>RxCloud.accessToken())).toBeNull();
+  await page.click('#lockBtn');await page.reload();
+  await expect(page.locator('#unlockView')).toContainText('Espacio local');
+  expect(calls.length).toBe(before);
+  await page.click('#switchLocked');
+  await expect(page.locator('#accessView')).toBeVisible();
+  await page.fill('#accessEmail',user.email);await page.fill('#accessPassword','synthetic-password-test');await page.click('#accessForm button');
+  await expect(page.locator('#deferRecovery')).toHaveText('Volver a mi espacio local');
   await page.fill('#recoveryCode',fake.code);
   for(const id of ['#recoveryNewPin','#recoveryNewPin2'])await page.fill(id,'9876543210');
   await page.click('#recoverySetup button');await expect(page.locator('#mainView')).toBeVisible();
+  await expect(page.locator('#patientCount')).toHaveText('0');
   await page.waitForFunction(()=>localStorage.getItem('rxOfflineSupabaseSessionV1.sealed'));
   expect(await page.evaluate(()=>JSON.stringify(localStorage))).not.toContain('demo-');
   await page.evaluate(()=>document.querySelector('#lockNowBtn').click());
@@ -48,4 +70,60 @@ test('private mobile recovery, sealed session and offline PIN',async({page,conte
   await page.fill('#unlockPin','9876543210');await page.click('#unlockForm button[type=submit]');
   await expect(page.locator('#mainView')).toBeVisible();
   expect(await page.evaluate(()=>RxCloud.accessToken())).toBe('demo-access');
+  const sealed=await page.evaluate(()=>localStorage.getItem('rxOfflineSupabaseSessionV1.sealed'));
+  await page.click('#lockBtn');await page.click('#switchLocked');
+  await expect(page.locator('#unlockView')).toContainText('Espacio local');
+  await page.fill('#unlockPin','9876543210');await page.click('#unlockForm button[type=submit]');
+  await expect(page.locator('#unlockMsg')).toContainText('incorrecta');
+  await page.fill('#unlockPin','local-synthetic-pin');await page.click('#unlockForm button[type=submit]');
+  await expect(page.locator('#patientCount')).toHaveText('1');
+  expect(await page.evaluate(()=>localStorage.getItem('rxOfflineSupabaseSessionV1.sealed'))).toBe(sealed);
+  expect(await page.evaluate(()=>RxCloud.accessToken())).toBeNull();
+});
+
+test('owner backup PIN opens only matching cloud identity, never imports old records',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  const user={id:'test-user',email:'test@example.invalid'}, calls=[];
+  let fake;
+  await page.route('https://*.supabase.co/**',async route=>{
+    const req=route.request(),path=new URL(req.url()).pathname;
+    calls.push(req.method()+' '+path);
+    let status=200,json={};
+    if(path==='/auth/v1/token'&&req.postDataJSON().password==='wrong'){status=400;json={message:'Invalid login credentials'}}
+    else if(['/auth/v1/verify','/auth/v1/token'].includes(path))json={access_token:'demo-access',refresh_token:'demo-refresh',user};
+    else if(path==='/auth/v1/user')json=user;
+    else if(path.endsWith('/app_authorized_users'))json=[{enabled:true,role:'owner'}];
+    else if(path.endsWith('/vault_key_envelopes'))json=[{key_id:'test',envelope:fake.envelope}];
+    else if(path.endsWith('/vault/secret.json'))json=fake.secret;
+    else if(path.startsWith('/rest/v1/'))status=503;
+    await route.fulfill({status,json,headers:{'Access-Control-Allow-Origin':'*'}});
+  });
+  await page.goto('/');
+  fake=await page.evaluate(async()=>{
+    const x=RxSecureSync,k=await crypto.subtle.generateKey({name:'AES-GCM',length:256},true,['encrypt','decrypt']),code=x.generateRecoveryCode(),id='test-user';
+    const salt=crypto.getRandomValues(new Uint8Array(16)),raw=await crypto.subtle.exportKey('raw',k);
+    const base=await crypto.subtle.importKey('raw',new TextEncoder().encode('test-backup-pin'),'PBKDF2',false,['deriveKey']);
+    const wrapper=await crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt,iterations:250000},base,{name:'AES-GCM',length:256},false,['encrypt']);
+    async function box(key,input){
+      const iv=crypto.getRandomValues(new Uint8Array(12)),data=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,input);
+      return {iv:x.toBase64(iv),data:x.toBase64(data)};
+    }
+    const backup={format:'rx-offline-v2-backup',meta:{salt:x.toBase64(salt),wrappedVaultKey:await box(wrapper,raw)},payload:await box(k,new TextEncoder().encode(JSON.stringify({signing:{privateJwk:{}},patients:[{name:'Old'}],recipes:[]})))};
+    return {backup,code,envelope:await x.createRecoveryEnvelope(k,code,id),secret:await x.encryptSecretBundle(k,{format:'rx-vault-private-payload-v1',profile:{name:'Synthetic'},signing:{privateJwk:{}},settings:{theme:'midnightGold'}},id)};
+  });
+  await page.fill('#accessEmail',user.email);await page.fill('#accessPassword','synthetic-password-test');await page.click('#accessForm button');
+  await page.click('#fileRecovery summary');
+  await page.setInputFiles('#backupFile',{name:'test.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(fake.backup))});
+  await page.fill('#backupPin','wrong');await page.click('#backupAccess button');
+  await expect(page.locator('#deferStatus')).toContainText('PIN incorrecto');
+  await expect(page.locator('#mainView')).toBeHidden();
+  const actual=fake.envelope.keyId;fake.envelope.keyId='other';
+  await page.fill('#backupPin','test-backup-pin');await page.click('#backupAccess button');
+  await expect(page.locator('#deferStatus')).toContainText('no coincide');
+  expect(calls.some(c=>c.includes('/vault/secret.json'))).toBe(false);
+  fake.envelope.keyId=actual;
+  await page.fill('#backupPin','test-backup-pin');await page.click('#backupAccess button');
+  await expect(page.locator('#mainView')).toBeVisible();
+  await expect(page.locator('#patientCount')).toHaveText('0');
+  await expect(page.locator('#profileName')).toHaveValue('Synthetic');
 });

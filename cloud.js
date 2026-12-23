@@ -6,7 +6,9 @@ const PRIVATE_BUCKET='rx-emr-private-v1';
 let currentUser=null;
 let session=null;
 let refreshInFlight=null;
-function configured(){return /^https:\/\/.+\.supabase\.co$/i.test(String(cfg.url||''))&&String(cfg.publishableKey||'').length>20&&!String(cfg.publishableKey).includes('PASTE_')}
+let isolated=false;
+function isolate(){suspend();isolated=true}
+function configured(){return !isolated&&/^https:\/\/.+\.supabase\.co$/i.test(String(cfg.url||''))&&String(cfg.publishableKey||'').length>20&&!String(cfg.publishableKey).includes('PASTE_')}
 function base(){return String(cfg.url||'').replace(/\/$/,'')}
 function emitAuth(){window.dispatchEvent(new CustomEvent('rx-cloud-auth',{detail:{user:currentUser}}))}
 let storageKey=null,epoch=0,revision=0;
@@ -15,6 +17,7 @@ function suspend(){
   epoch++;revision++;session=null;currentUser=null;storageKey=null;refreshInFlight=null;
 }
 function saveSession(s){
+  if(isolated)return;
   session=s||null;currentUser=s?.user||null;
   const version=++revision;
   if(!s){try{localStorage.removeItem(BOX);localStorage.removeItem(SESSION_KEY)}catch{}}
@@ -30,6 +33,7 @@ function saveSession(s){
   emitAuth();
 }
 async function unlockSession(key){
+  if(isolated)return;
   const generation=epoch;
   const seed=await crypto.subtle.importKey('raw',await crypto.subtle.exportKey('raw',key),'HKDF',false,['deriveKey']);
   const derived=await crypto.subtle.deriveKey({name:'HKDF',hash:'SHA-256',salt:new Uint8Array(32),info:new TextEncoder().encode('medivorix-local-auth-v1')},seed,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
@@ -48,7 +52,7 @@ async function unlockSession(key){
 }
 function apiHeaders(accessToken=null,extra={}){const h={'apikey':cfg.publishableKey,'Accept':'application/json',...extra};if(accessToken)h.Authorization='Bearer '+accessToken;return h}
 async function parseResponse(r){const text=await r.text();let body=null;if(text){try{body=JSON.parse(text)}catch{body=text}}if(!r.ok){const detail=body?.details||body?.hint||body?.message||body?.msg||body?.error_description||body?.error||`HTTP ${r.status}`;const code=body?.code?` [${body.code}]`:'';const e=new Error(`${detail}${code}`);e.status=r.status;e.body=body;throw e}return body}
-async function request(url,options={}){try{return await parseResponse(await fetch(url,{...options,credentials:'omit',cache:'no-store',redirect:'error'}))}catch(err){if(err instanceof TypeError){let endpoint='Supabase';try{endpoint=new URL(url).pathname}catch{}throw new Error(`No se pudo alcanzar ${endpoint}. La bóveda local sigue funcionando.`)}throw err}}
+async function request(url,options={}){if(isolated)throw Error('Espacio sin conexión a la nube.');try{return await parseResponse(await fetch(url,{...options,credentials:'omit',cache:'no-store',redirect:'error'}))}catch(err){if(err instanceof TypeError){let endpoint='Supabase';try{endpoint=new URL(url).pathname}catch{}throw new Error(`No se pudo alcanzar ${endpoint}. La bóveda local sigue funcionando.`)}throw err}}
 function refreshSession(){
   if(refreshInFlight)return refreshInFlight;
   const generation=epoch;const job=(async()=>{if(!session?.refresh_token)throw new Error('La sesión de Supabase expiró. Inicia sesión otra vez.');const data=await request(base()+'/auth/v1/token?grant_type=refresh_token',{method:'POST',headers:apiHeaders(null,{'Content-Type':'application/json'}),body:JSON.stringify({refresh_token:session.refresh_token})});const next={...data,expires_at:Date.now()+Number(data.expires_in||3600)*1000};if(generation!==epoch)throw Error('Sesión bloqueada');saveSession(next);return next})();
@@ -176,6 +180,6 @@ async function syncRecipe(rec,vault,canonicalFactory){return syncVault(vault,can
 async function listSessions(){const rows=await rpc('rx_list_my_sessions',{},true);return Array.isArray(rows)?rows:[]}
 async function revokeSession(sessionId){if(!sessionId)throw new Error('Sesión inválida.');return rpc('rx_revoke_my_session',{p_session_id:sessionId},true)}
 async function signOutOthers(){return signOut('others')}
-window.RxCloud={unlockSession,suspend,hasRecovery,configured,init,signIn,signOut,signOutOthers,user,authorizeUser,currentSessionId,listSessions,revokeSession,accessToken,healthcheck,syncVault,syncRecipe,syncEmr,saveRecoveryEnvelope,loadRecoveryEnvelope,uploadVaultSecret,downloadVaultSecret,syncDocumentUploads,syncDocumentDownloads,config:()=>({url:cfg.url||'',configured:configured()})};
+window.RxCloud={isolate,unlockSession,suspend,hasRecovery,configured,init,signIn,signOut,signOutOthers,user,authorizeUser,currentSessionId,listSessions,revokeSession,accessToken,healthcheck,syncVault,syncRecipe,syncEmr,saveRecoveryEnvelope,loadRecoveryEnvelope,uploadVaultSecret,downloadVaultSecret,syncDocumentUploads,syncDocumentDownloads,config:()=>({url:cfg.url||'',configured:configured()})};
 })();
 
