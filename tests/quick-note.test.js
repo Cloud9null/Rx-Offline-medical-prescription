@@ -28,8 +28,8 @@ test('MX authenticates, checks consent, filters identifiers and suppresses pedia
   let calls=0;
   const env={AI:{run:async(name,arg)=>{
     calls++;
-    const keys=arg.response_format.json_schema.required;
-    return {response:{...Object.fromEntries(keys.map(k=>[k,''])),advice:[],warnings:[],therapy:'PAUTA FICTICIA',exam:'normal',allergies:'negadas'}};
+    const keys=Object.keys(JSON.parse(arg.messages[0].content.split('Estructura JSON: ')[1]));
+    return {response:{...Object.fromEntries(keys.map(k=>[k,''])),advice:[],warnings:[],illness:':{',therapy:'PAUTA FICTICIA',exam:'normal',allergies:'negadas'}};
   }}};
   const run=(patch={},auth=true)=>clinical(new Request('https://test.invalid/api/clinical-note',{method:'POST',
     headers:{Origin:'https://localhost','Content-Type':'application/json',Authorization:auth?'Bearer fake':''},
@@ -39,5 +39,5 @@ test('MX authenticates, checks consent, filters identifiers and suppresses pedia
   assert.equal((await run({points:'synthetic@example.org'})).status,400);
   assert.equal(calls,0);
   const result=await (await run()).json();
-  assert.equal(calls,1);assert.match(result.therapy,/peso en kg/);assert.equal(result.exam,'');assert.equal(result.allergies,'');
+  assert.equal(calls,1);assert.match(result.therapy,/peso en kg/);assert.equal(result.illness,'');assert.equal(result.exam,'');assert.equal(result.allergies,'');
 });
