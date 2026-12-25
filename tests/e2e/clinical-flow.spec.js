@@ -101,6 +101,13 @@ test('direct recipe keeps its print design and links a later note without changi
   await expect(page.locator('#recipeDetail .rx-layout-side')).toBeVisible();
   await expect(page.locator('#recipeDetail')).toContainText('Integridad local verificada');
   const originalHash=await page.locator('#recipeDetail .rx-footer .hash').innerText();
+  const sheet=page.locator('#recipeDetail .rx-sheet');
+  const pdfCheck=await sheet.evaluate(async el=>{
+    const signature=el.querySelector('.rx-signature img'),qr=el.querySelector('.rx-qr-block svg');
+    const file=await ClinovyraManualPDF.prescription(el),raw=await file.text();
+    return {size:raw.includes('/MediaBox [0 0 612 396]'),url:raw.includes('workers.dev'),height:signature.offsetHeight,clear:signature.getBoundingClientRect().top>=qr.getBoundingClientRect().bottom};
+  });
+  expect(pdfCheck).toMatchObject({size:true,url:false,clear:true});expect(pdfCheck.height).toBeGreaterThan(67);
   await page.locator('#recipeNoteBtn').click();
   await expect(page.locator('#encounterSourceRx')).not.toHaveValue('');
   await page.locator('#encounterStartForm').getByRole('button',{name:'Abrir expediente'}).click();
@@ -323,6 +330,16 @@ test('standalone quick note structures locally and remains outside the patient r
   await page.goto('/?e2e=1');await page.locator('#setupPin').fill('synthetic-quick-note-123');await page.locator('#setupPin2').fill('synthetic-quick-note-123');await page.getByRole('button',{name:'Crear bóveda cifrada'}).click();
   await page.locator('#quickNoteHomeBtn').click();await expect(page.locator('#screen-quicknote')).toHaveClass(/active/);
   await expect(page.locator('#aiReasoningBtn')).toBeVisible();await expect(page.locator('#aiClinicalReview')).toBeHidden();
+  await page.locator('#quickNoteAge').fill('28 años');
+  await page.locator('#quickNoteSex').selectOption('F');
+  await page.locator('#quickNotePoints').fill('DX: cuadro en estudio\nALARMA: disnea; confusión');
+  await page.locator('#quickNoteLocalBtn').click();
+  await expect(page.locator('#quickNoteOutput')).toHaveValue(/EMBARAZO O LACTANCIA: NO DOCUMENTADO/);
+  await page.locator('#mxExplained').check();
+  await expect(page.locator('#quickNoteOutput')).toHaveValue(/EXPLICADOS AL PACIENTE/);
+  await page.locator('#mxWarnings').fill('SIGNOS DE ALARMA PARA ACUDIR A URGENCIAS:\n- OTRO');
+  await expect(page.locator('#quickNoteOutput')).not.toHaveValue(/EXPLICADOS AL PACIENTE/);
+  await page.locator('#quickNoteType').selectOption('ambulatory');
   await page.locator('#quickNotePoints').fill('MC: Dolor lumbar\nPA: Inicio después de esfuerzo\nEF: Dolor documentado a la palpación\nImpresión: Lumbalgia mecánica en estudio\nPlan: Revaloración y medidas documentadas');
   await page.locator('#quickNoteLocalBtn').click();await expect(page.locator('#quickNoteOutput')).toHaveValue(/MOTIVO DE CONSULTA[\s\S]*Dolor lumbar[\s\S]*BORRADOR CLÍNICO/);
   await expect(page.locator('#patientCount')).toHaveText('0');await expect(page.locator('#encounterCount')).toHaveText('0');

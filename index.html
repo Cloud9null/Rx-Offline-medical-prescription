@@ -164,20 +164,29 @@
             <form id="quickNoteForm" class="premium-card quick-note-capture">
               <div class="card-title"><span>✦</span><h3>Puntos clínicos</h3></div>
               <div class="form-grid three quick-note-context">
-                <label>Formato<select id="quickNoteType"><option value="ambulatory">Nota ambulatoria</option><option value="soap">SOAP</option><option value="evolution">Evolución</option><option value="telemedicine">Teleconsulta</option><option value="referral">Referencia / interconsulta</option></select></label>
+                <label>Formato<select id="quickNoteType"><option value="mx">Consulta rápida MX · 3 bloques</option><option value="ambulatory">Nota ambulatoria</option><option value="soap">SOAP</option><option value="evolution">Evolución</option><option value="telemedicine">Teleconsulta</option><option value="referral">Referencia / interconsulta</option></select></label>
                 <label>Grupo de edad<input id="quickNoteAge" maxlength="40" placeholder="Ej. 42 años"></label>
                 <label>Sexo registrado<select id="quickNoteSex"><option value="">No enviar</option><option value="F">Femenino</option><option value="M">Masculino</option><option value="O">Otro / no especificado</option></select></label>
               </div>
-              <label>Puntos clave desidentificados<textarea id="quickNotePoints" rows="12" maxlength="10000" placeholder="MC: dolor abdominal\nPA: inicio hace 8 horas…\nSV: documentados…\nEF: hallazgos observados…\nImpresión: diagnóstico de trabajo…\nPlan: conducta indicada…"></textarea></label>
+              <label>Puntos clave desidentificados<textarea id="quickNotePoints" rows="5" maxlength="10000" placeholder="MC: dolor abdominal\nPA: inicio hace 8 horas…\nSV: documentados…\nEF: hallazgos observados…\nImpresión: diagnóstico de trabajo…\nPlan: conducta indicada…"></textarea></label>
               <div class="quick-note-safety"><strong>No escribas nombre, fecha de nacimiento, teléfono, domicilio, folio ni otro identificador.</strong><span>El estructurador local no envía datos. La IA externa exige cuenta activa y consentimiento en cada generación.</span></div>
-              <details class="ai-reasoning-input" open><summary>Orientación diagnóstica y terapéutica · datos clínicos</summary><p class="micro">Describe solo los datos observados. La IA puede proponer hipótesis con pocos datos; señalará lo que falta antes de sugerir un tratamiento individualizado.</p>
+              <div id="mxInputs">
+                <div class="form-grid two"><label>Peso en kg<input id="mxKg" inputmode="decimal" maxlength="6"></label><label>Procedimiento realizado<input id="mxProcedure" maxlength="900" placeholder="Solo si se hizo. Anota técnica y evolución observadas."></label></div>
+                <p class="micro">Escribe síntomas o un diagnóstico. Usa DX:, EF:, PLAN: y ALARMA: en líneas separadas si trabajas sin IA. No se suponen hallazgos normales ni procedimientos.</p>
+                <details id="mxLogin" hidden><summary>Acceso temporal para IA · sin sincronizar la bóveda</summary>
+                  <label>Correo de Supabase<input id="mxEmail" type="email" autocomplete="off"></label>
+                  <label>Contraseña de Supabase<input id="mxPassword" type="password" autocomplete="off"></label>
+                  <p class="micro">Solo para autorizar la IA con Supabase. Se borra el acceso temporal al bloquear la app.</p>
+                </details>
+              </div>
+              <details class="ai-reasoning-input"><summary>Orientación diagnóstica y terapéutica · datos clínicos</summary><p class="micro">Describe solo los datos observados. La IA puede proponer hipótesis con pocos datos; señalará lo que falta antes de sugerir un tratamiento individualizado.</p>
                 <label>Síntomas principales y evolución<textarea id="aiSymptoms" rows="4" maxlength="3000" placeholder="Síntomas, inicio, localización, intensidad, evolución y hallazgos que sí observaste"></textarea></label>
                 <div class="form-grid two"><label>Duración<input id="aiDuration" maxlength="120" placeholder="Ej. 3 días"></label><label>Negativos pertinentes confirmados<input id="aiNegatives" maxlength="1200" placeholder="Solo lo que interrogaste"></label></div>
                 <label>Signos vitales y exploración disponibles<textarea id="aiVitals" rows="2" maxlength="1200" placeholder="Deja vacío lo no medido"></textarea></label>
                 <div class="form-grid two"><label>Antecedentes / comorbilidades<textarea id="aiHistory" rows="2" maxlength="1200"></textarea></label><label>Alergias conocidas o estado desconocido<input id="aiAllergies" maxlength="1200" placeholder="Ej. alergia a penicilina; desconocido"></label><label>Medicamentos actuales<input id="aiMeds" maxlength="1200"></label><label>Función renal/hepática conocida<input id="aiRenal" maxlength="1200" placeholder="No asumir normalidad"></label><label>Embarazo o lactancia, si aplica<input id="aiPregnancy" maxlength="1200" placeholder="Confirmado, descartado o desconocido"></label><label>Resultados de estudios disponibles<input id="aiTests" maxlength="1200"></label></div>
-                <button id="aiReasoningBtn" class="btn primary full" type="button">Analizar cuadro clínico con IA</button>
               </details>
-              <div class="assistant-actions"><button id="quickNoteLocalBtn" class="btn secondary" type="button">Estructurar local</button><label class="ai-consent"><input id="quickNoteConsent" type="checkbox"> Autorizo enviar los campos clínicos que completé en esta sección al proveedor de IA, sin identificadores</label><button id="quickNoteAiBtn" class="btn primary" type="button">Generar con IA</button></div>
+              <button id="aiReasoningBtn" class="btn primary full" type="button">Analizar cuadro clínico con IA</button>
+              <div class="assistant-actions"><button id="quickNoteLocalBtn" class="btn secondary" type="button">Estructurar local</button><label class="ai-consent"><input id="quickNoteConsent" type="checkbox"> Autorizo enviar los campos clínicos que completé en esta sección a Cloudflare Workers AI, sin identificadores. Revisé el texto y cuento con autorización para este envío.</label><button id="quickNoteAiBtn" class="btn primary" type="button">Generar con IA</button></div>
               <div id="quickNoteStatus" class="inline-status" role="status"></div>
             </form>
             <section class="premium-card quick-note-result" aria-labelledby="quickNoteResultTitle">
@@ -185,7 +194,18 @@
               <textarea id="quickNoteOutput" rows="23" maxlength="30000" aria-label="Borrador de nota clínica" placeholder="Aquí aparecerá la nota estructurada. Revísala y corrige cualquier omisión antes de usarla."></textarea>
               <div class="row-actions wrap quick-note-actions"><button id="quickNoteReadBtn" class="btn secondary" type="button">Modo lectura grande</button><button id="quickNoteCopyBtn" class="btn ghost" type="button">Copiar</button><button id="quickNoteDownloadBtn" class="btn ghost" type="button">Descargar .txt</button><button id="quickNoteShareBtn" class="btn ghost" type="button">Compartir</button><button id="quickNotePrintBtn" class="btn ghost" type="button">Imprimir / PDF</button><button id="quickNoteClearBtn" class="btn danger" type="button">Limpiar</button></div>
               <p class="micro">Borrador temporal: no se incorpora al expediente ni se sincroniza. La valoración, exactitud, consentimiento y firma siguen siendo responsabilidad del profesional.</p>
-              <section id="aiClinicalReview" class="ai-clinical-review" aria-live="polite" hidden></section>
+              <div id="mxBlocks" hidden>
+                <div class="block-title"><strong>2 · Indicaciones</strong><button class="btn secondary" type="button" id="mxCopyAdvice">Copiar indicaciones</button></div>
+                <textarea id="mxAdvice" rows="4" aria-label="Indicaciones para receta"></textarea>
+                <div class="block-title"><strong>3 · Signos de alarma</strong><button class="btn secondary" type="button" id="mxCopyWarnings">Copiar alarmas</button></div>
+                <textarea id="mxWarnings" rows="5" aria-label="Signos de alarma para receta"></textarea>
+                <label class="ai-consent"><input type="checkbox" id="mxExplained"> Confirmo que expliqué estos signos y cuándo acudir a urgencias.</label>
+                <aside class="review-box"><strong>Referencia para el médico · no se copia con la nota</strong>
+                  <p class="block-note" id="mxReference"></p>
+                  <p class="micro">Sugerencias sin consulta de guías en tiempo real. Verifica la valoración, el código, la dosis, las contraindicaciones y las interacciones antes de firmar o prescribir.</p>
+                </aside>
+              </div>
+              <section id="aiClinicalReview"  class="ai-clinical-review" aria-live="polite" hidden></section>
             </section>
           </div>
         </section>

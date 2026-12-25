@@ -573,7 +573,7 @@ async function afterUnlock(){
   if(!state.vault)return;
   showAuth('main');
   window.RxEMR?.init?.(state.vault,{save:saveVault,queueSync:queueCloudSync,toast,encryptDocument:(bytes,meta)=>window.RxSecureSync.encryptDocument(state.vaultKey,bytes,meta),decryptDocument:(box,meta)=>window.RxSecureSync.decryptDocument(state.vaultKey,box,meta),cloud:()=>state.localOnly?null:window.RxCloud,openPatient:()=>openPatientDialog(),navigateRaw:navigate,openRxForPatient:id=>{$('#rxPatientSearch').value='';navigate('rx');selectRxPatient(id)},openRecipe:id=>{navigate('history');openRecipe(id);}});
-  window.RxQuickNote?.init?.({getToken:()=>state.localOnly?null:window.RxCloud?.accessToken?.(),toast});
+  window.RxQuickNote?.init?.({localOnly:state.localOnly,getToken:()=>state.localOnly?null:window.RxCloud?.accessToken?.(),toast});
   renderAll();
   navigate('home');
   scheduleLock();
@@ -588,7 +588,7 @@ function lock(){
   window.RxCloud.suspend();state.cloudUser=null;
   for(const modal of document.querySelectorAll('dialog[open]'))modal.close();
   visibleRecoveryCode='';$('#recoveryCodeValue').textContent='';
-  $('#printArea').replaceChildren();state.pendingEmit=null;state.pendingReview=null;
+  $('#printArea').replaceChildren();$('#recipeDetail').replaceChildren();state.pendingEmit=null;state.pendingReview=null;
   for(const input of document.querySelectorAll('input[type=password]'))input.value='';
   window.RxEMR?.onLock?.();window.RxQuickNote?.onLock?.();state.pendingBiometric=null;state.vault=null;state.vaultKey=null;clearTimeout(state.lockTimer);clearTimeout(state.accessCheckTimer);$('#unlockPin').value='';$('#biometricUnlockBtn').classList.toggle('hidden',!state.meta?.biometric||nativeBiometricUnsupported());closeNavigation();showAuth('unlock');}
 function scheduleLock(){clearTimeout(state.lockTimer);const min=Number(state.vault?.settings?.lockTimeout||0);if(min>0)state.lockTimer=setTimeout(lock,min*60000)}
@@ -715,8 +715,8 @@ async function prepareSignature(rec){
       left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
     }
     if(right-left<5||bottom-top<2)return;
-    canvas.width=right-left+17;canvas.height=bottom-top+17;
-    ctx.drawImage(image,8-left,8-top);
+    canvas.width=right-left+9;canvas.height=bottom-top+9;
+    ctx.drawImage(image,4-left,4-top);
     signatureDisplay.set(rec,canvas.toDataURL('image/png'));
   }catch{/* Keep the original image when decoding is unavailable. */}
 }
@@ -767,12 +767,37 @@ async function openRecipe(id){
   const rec=state.vault.recipes.find(r=>r.id===id);if(!rec)return;
   await ensureVerificationToken(rec);await prepareSignature(rec);
   const ok=await verifyRecipeFixed(rec),d=$('#recipeDetail');d.classList.remove('hidden');
-  d.innerHTML=`<div class="recipe-detail-card"><div class="recipe-detail-head"><div><span class="eyebrow">${esc(rec.id)}</span><h3 style="margin:5px 0">${esc(rec.patient.name)}</h3><div class="${ok?'seal-ok':'seal-void'}">${ok?'✓ Integridad local verificada':'⚠ El sello local no coincide'}</div></div><button class="icon-btn" type="button" id="closeRecipeDetail" aria-label="Cerrar receta">×</button></div><div class="recipe-ready-actions"><strong>Receta emitida y guardada</strong><p>Ábrela para imprimir o guardar en Archivos. En iPhone, usa la vista previa de impresión y el botón Compartir para enviar el PDF al paciente.</p><button id="printRecipeBtnTop" class="btn primary" type="button">Imprimir / Guardar PDF</button><p id="recipePrintStatus" class="micro" role="status" aria-live="polite">La impresión todavía no se ha solicitado.</p></div><div class="rx-preview-shell">${renderRxSheet(rec)}</div><div class="row-actions wrap"><button id="printRecipeBtn" class="btn primary" type="button">Imprimir / Guardar PDF</button><button id="openRecipePatientBtn" class="btn secondary" type="button">Abrir expediente del paciente</button><button id="duplicateRecipeBtn" class="btn secondary" type="button">Duplicar como nueva</button>${rec.status!=='void'?'<button id="voidRecipeBtn" class="btn danger" type="button">Anular receta</button>':''}</div><p class="micro">El QR de autenticidad abre un verificador público y muestra exactamente el contenido firmado al emitir. Si el PDF es alterado, la firma ya no coincidirá con ese contenido.</p></div>`;
+  d.innerHTML=`<div class="recipe-detail-card"><div class="recipe-detail-head"><div><span class="eyebrow">${esc(rec.id)}</span><h3 style="margin:5px 0">${esc(rec.patient.name)}</h3><div class="${ok?'seal-ok':'seal-void'}">${ok?'✓ Integridad local verificada':'⚠ El sello local no coincide'}</div></div><button class="icon-btn" type="button" id="closeRecipeDetail" aria-label="Cerrar receta">×</button></div><div class="recipe-ready-actions"><strong>Receta emitida y guardada</strong><p>Para evitar encabezados y dirección del navegador, usa PDF sin pie web.</p><button id="rxPdf" class="btn primary" type="button">Preparar PDF sin pie web</button> <button id="printRecipeBtnTop" class="btn secondary" type="button">Imprimir con el sistema</button><p id="recipePrintStatus" class="micro" role="status" aria-live="polite">La impresión todavía no se ha solicitado.</p></div><div class="rx-preview-shell">${renderRxSheet(rec)}</div><div class="row-actions wrap"><button id="printRecipeBtn" class="btn primary" type="button">Imprimir / Guardar PDF</button><button id="openRecipePatientBtn" class="btn secondary" type="button">Abrir expediente del paciente</button><button id="duplicateRecipeBtn" class="btn secondary" type="button">Duplicar como nueva</button>${rec.status!=='void'?'<button id="voidRecipeBtn" class="btn danger" type="button">Anular receta</button>':''}</div><p class="micro">El QR verifica el sello, no los cambios del texto en papel. Compara el resumen SHA-256.</p></div>`;
   const relation=state.vault.emr?.prescriptionLinks?.find(l=>l.rxId===rec.id);
   d.querySelector('.recipe-ready-actions').insertAdjacentHTML('beforeend',`<div class="recipe-followup"><strong>Prescripción</strong><span>${esc((rec.medications||[]).map(m=>`${m.name} ${m.strength||''}`).join(' · '))}</span><div class="row-actions wrap"><button id="recipeNoteBtn" class="btn secondary" type="button">${relation?'Ver nota vinculada':'＋ Crear nota y vincular receta'}</button><button id="recipePatientTopBtn" class="btn ghost" type="button">Ver perfil del paciente</button></div><small>${relation?'Vinculada sin alterar la receta firmada.':'Puedes documentar la consulta después; esta receta conserva su sello y folio.'}</small></div>`);
   d.scrollIntoView({behavior:'smooth',block:'start'});
   $('#closeRecipeDetail').addEventListener('click',()=>d.classList.add('hidden'));
   $('#printRecipeBtn').addEventListener('click',()=>printRecipe(rec));
+  const pdfButton=$('#rxPdf'),status=$('#recipePrintStatus');
+  let pdf=null;
+  pdfButton.onclick=async()=>{
+    if(!state.vault||!d.contains(pdfButton))return;
+    if(pdf){
+      const url=URL.createObjectURL(pdf),a=document.createElement('a');
+      a.href=url;a.target='_blank';a.rel='noopener noreferrer';a.download='Receta.pdf';
+      document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
+      return;
+    }
+    pdfButton.disabled=true;status.textContent='Preparando PDF en este equipo…';
+    try{
+      const blob=await ClinovyraManualPDF.prescription(d.querySelector('.rx-sheet'));
+      if(!state.vault||!d.contains(pdfButton))return;
+      pdf=blob;pdfButton.textContent='Abrir / guardar PDF';
+      status.textContent='PDF listo. Comprueba la firma y los dos QR antes de compartir.';
+      const file=new File([pdf],'Receta.pdf',{type:'application/pdf'});
+      if(navigator.canShare?.({files:[file]})){
+        const share=document.createElement('button');share.type='button';share.className='btn secondary';share.textContent='Compartir PDF';
+        share.onclick=()=>navigator.share({files:[file]}).catch(e=>{if(e.name!=='AbortError')status.textContent='Usa Abrir / guardar PDF.'});
+        pdfButton.after(share);
+      }
+    }catch(e){status.textContent=e.message+' Usa la impresión del sistema sin encabezados ni pies.'}
+    finally{pdfButton.disabled=false}
+  };
   $('#printRecipeBtnTop').addEventListener('click',()=>printRecipe(rec));
   $('#recipeNoteBtn').addEventListener('click',()=>relation?window.RxEMR?.openEncounter(relation.encounterId):window.RxEMR?.openStart(rec.patient.id,rec.id));
   $('#recipePatientTopBtn').addEventListener('click',()=>window.RxEMR?.openPatientRecord(rec.patient.id));
