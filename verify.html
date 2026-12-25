@@ -19,39 +19,18 @@
     <section class="hero">
       <div class="eyebrow">VERIFICACIÓN CRIPTOGRÁFICA</div>
       <h1>Autenticidad de receta</h1>
-      <p>Esta página verifica localmente la firma digital incluida en el QR y compara el contenido firmado con la receta original emitida.</p>
+      <p>Medivorix · Verificación privada del sello</p>
     </section>
 
     <section id="statusCard" class="card">
       <div id="statusBox" class="status warn">Procesando verificación…</div>
-      <p id="statusDetail" class="footer-note">El contenido del QR se procesa en tu navegador. No necesita una base de datos para confirmar la integridad.</p>
+      <p id="statusDetail" class="footer-note">Comprobando el sello…</p>
     </section>
 
-    <section id="summaryCard" class="card hidden" style="display:none">
-      <div class="grid">
-        <div class="item"><strong>Folio</strong><div id="vId"></div></div>
-        <div class="item"><strong>Fecha de emisión</strong><div id="vIssuedAt"></div></div>
-        <div class="item"><strong>Médico</strong><div id="vDoctor"></div></div>
-        <div class="item"><strong>Cédula profesional</strong><div id="vLicense"></div></div>
-        <div class="item"><strong>Paciente</strong><div id="vPatient"></div></div>
-        <div class="item"><strong>Estado</strong><div id="vState"></div></div>
-      </div>
-    </section>
-
-    <section id="rxCard" class="card hidden" style="display:none">
-      <h2 style="margin-top:0">Contenido prescrito</h2>
-      <div id="vMeds"></div>
-      <div class="item" style="margin-top:14px"><strong>Indicaciones adicionales</strong><div id="vGeneral"></div></div>
-    </section>
-
-    <section id="techCard" class="card hidden" style="display:none">
-      <h2 style="margin-top:0">Detalles del sello</h2>
-      <div class="grid">
-        <div class="item"><strong>Algoritmo</strong><div id="vAlgo"></div></div>
-        <div class="item"><strong>Fingerprint de clave</strong><div id="vFp" class="mono"></div></div>
-        <div class="item" style="grid-column:1/-1"><strong>SHA-256 del contenido firmado</strong><div id="vHash" class="mono micro"></div></div>
-      </div>
-      <p class="footer-note">Si alguien altera el PDF o reescribe la prescripción, el contenido visible dejará de corresponder con este contenido firmado y la verificación dejará de ser válida.</p>
+    <section id="techCard" class="card" style="display:none">
+      <strong>SHA-256 · Compara con el pie de la receta</strong>
+      <p id="vHash" class="mono"></p>
+      <p class="muted">Este control verifica el sello. No detecta cambios en el texto impreso ni la copia del QR en otro documento.</p>
     </section>
   </div>
   <script src="supabase-config.js"></script>
